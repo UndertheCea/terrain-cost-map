@@ -9,6 +9,8 @@ Sections
    ``resample_route``, ``detour_ratio``, ``to_tile_frame``, ``from_tile_frame``.
 4. Query sampling (step 7c): ``sample_keepout``, ``rasterise_keepout_tile``, ``sample_queries``,
    ``balance_by_detour``, ``sample_tile_queries``, ``run_queries`` (writes ``queries.jsonl``).
+5. Per-round planning (step 7d): ``dedupe_routes``, ``plan_tile``, ``compare_rounds``,
+   ``summary_compare``, ``run_expert`` (writes ``round_<n>/routes.jsonl`` + ``expert.meta.json``).
 
 Frame rule: functions that take a cost grid work in that grid's own frame, i.e. cell
 ``(r, c)`` has its centre at ``((c + 0.5) * cell, (r + 0.5) * cell)`` metres (x east
@@ -658,3 +660,261 @@ def run_queries(site_data_folder, site_grid, tiles, cfg, force: bool = False) ->
     _atomic_text(qpath, "".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
     _atomic_text(mpath, json.dumps(meta, sort_keys=True, indent=2) + "\n")
     return records
+
+
+# ------------------------------------------------------------ Per-round planning (step 7d)
+
+EXPERT_PREFIXES = ("expert", "fusion", "dataset.n_waypoints", "grid.cell_size_m")
+ROUTES_NAME = "routes.jsonl"
+EXPERT_META = "expert.meta.json"
+
+
+def dedupe_routes(routes, cfg) -> list[dict]:
+    """Greedy merge of near-identical routes within one query, in input (preset) order.
+
+    Routes are dicts with ``presets`` (list), ``polyline`` and ``is_shortest``. Baseline
+    (``is_shortest``) routes are never merged and never absorb others. A non-baseline route
+    joins the first earlier representative with ``mean_path_distance <= dedupe_dist_m``
+    (``cfg.dataset.n_waypoints`` points). The representative's copy lists every preset of its
+    group (``weights``, if present, is merged the same way). Inputs are not mutated.
+    """
+    from .metrics import mean_path_distance
+
+    n = cfg.dataset.n_waypoints
+    out: list[dict] = []
+    reps: list[dict] = []
+    for r in routes:
+        if r.get("is_shortest"):
+            out.append(dict(r))
+            continue
+        for rep in reps:
+            if mean_path_distance(r["polyline"], rep["polyline"], n) <= cfg.expert.dedupe_dist_m:
+                rep["presets"] = list(rep["presets"]) + [p for p in r["presets"] if p not in rep["presets"]]
+                if "weights" in rep or "weights" in r:
+                    rep["weights"] = {**rep.get("weights", {}), **r.get("weights", {})}
+                break
+        else:
+            rep = dict(r)
+            rep["presets"] = list(r["presets"])
+            if "weights" in r:
+                rep["weights"] = dict(r["weights"])
+            reps.append(rep)
+            out.append(rep)
+    return out
+
+
+def _rounded(a, nd: int) -> list[list[float]]:
+    return [[round(float(x), nd) + 0.0 for x in row] for row in np.asarray(a).reshape(-1, 2)]
+
+
+def plan_tile(tile, queries, rasters, cfg, round: int, stats: dict | None = None) -> list[dict]:
+    """Route records for the queries of one tile (see implementation.md 7.8).
+
+    ``rasters``: site-grid arrays ``geom_cost``, ``sem_cost``, ``blocked_inflated``. Every preset
+    of ``all_presets(cfg)`` (including ``shortest``) is planned on its own cost map
+    (``expert_cost_map`` of the tile's fused cost, inflated mask and the query's keep-out), then
+    shortcut, smoothed, resampled and deduplicated (``shortest`` is never merged). Costs are
+    ``route_cost`` on the cost map of the representative preset. ``costs_by_preset`` is the
+    record's smoothed route measured on every preset's map. A query with no route is dropped;
+    ``stats["dropped"]`` (if a dict is given) counts them.
+    """
+    from .fusion import all_presets, expert_cost_map, fuse_cost, preset_weights
+
+    size = int(tile["size"])
+    r0, c0 = int(tile["row0"]), int(tile["col0"])
+    cell = cfg.grid.cell_size_m
+    win = (slice(r0, r0 + size), slice(c0, c0 + size))
+    geom = np.asarray(rasters["geom_cost"][win], dtype=np.float32)
+    sem = np.asarray(rasters["sem_cost"][win], dtype=np.float32)
+    infl = np.asarray(rasters["blocked_inflated"][win], dtype=bool)
+    presets = all_presets(cfg)
+    weights = {p: preset_weights(cfg, p) for p in presets}
+    fused = {p: fuse_cost(geom, sem, *weights[p]) for p in presets}
+    sm, nw = cfg.expert.smooth, cfg.dataset.n_waypoints
+    rsf, vsf = cfg.expert.route_sample_frac, cfg.expert.valid_sample_frac
+    offset = np.array([c0 * cell, r0 * cell])
+    shortest = presets[-1]
+    records: list[dict] = []
+    for q in queries:
+        keep = rasterise_keepout_tile(q["keepout"], size)
+        maps = {p: expert_cost_map(fused[p], infl, keep) for p in presets}
+        start, goal = q["start_tile_cell"], q["goal_tile_cell"]
+        routes = []
+        for p in presets:
+            cost = maps[p]
+            if cfg.expert.planner == "astar":
+                res = weighted_astar(cost, start, goal, cell)
+            else:
+                res = min_cost_paths_from(cost, start, [goal], cell)[0]
+            if res is None:
+                continue
+            cells, planner_cost = res
+            raw_poly = cells_to_metres(cells, cell)
+            raw_cost = route_cost(cost, raw_poly, cell, rsf)
+            short = shortcut_route(cells, cost, cell, sm.shortcut_tol, rsf, vsf, sm.shortcut_lookahead)
+            poly, strength = smooth_route(short, cost, cell, sm, rsf, vsf, raw_cost)
+            routes.append({
+                "presets": [p], "weights": {p: list(weights[p])}, "is_shortest": p == shortest,
+                "planner_cost": float(planner_cost), "raw_cost": float(raw_cost),
+                "smooth_cost": float(route_cost(cost, poly, cell, rsf)),
+                "smooth_strength": strength, "polyline": poly,
+            })
+        kept = dedupe_routes(routes, cfg)
+        if not kept:
+            if stats is not None:
+                stats["dropped"] = stats.get("dropped", 0) + 1
+            continue
+        sxy, gxy = np.asarray(q["start_xy"], float), np.asarray(q["goal_xy"], float)
+        for k, r in enumerate(kept):
+            poly = r["polyline"]
+            wp = resample_route(poly, nw)
+            uv = to_tile_frame(wp, size, cell)
+            site_poly = np.asarray(poly, float) + offset
+            site_poly[0], site_poly[-1] = sxy, gxy
+            uv[0] = to_tile_frame(sxy - offset, size, cell)[0]
+            uv[-1] = to_tile_frame(gxy - offset, size, cell)[0]
+            records.append({
+                "site": q["site"], "tile_id": q["tile_id"], "query_id": q["query_id"],
+                "round": int(round), "route_id": f"{q['query_id']}_r{k}",
+                "presets": list(r["presets"]),
+                "weights": {p: [float(v) for v in w] for p, w in r["weights"].items()},
+                "is_shortest": bool(r["is_shortest"]),
+                "planner_cost": r["planner_cost"], "raw_cost": r["raw_cost"],
+                "smooth_cost": r["smooth_cost"],
+                "costs_by_preset": {p: float(route_cost(maps[p], poly, cell, rsf)) for p in presets},
+                "length_m": float(path_length(poly)),
+                "detour_ratio": float(detour_ratio(poly, poly[0], poly[-1])),
+                "smooth_strength": r["smooth_strength"],
+                "polyline_xy": _rounded(site_poly, 4),
+                "waypoints_uv": _rounded(uv, 6),
+            })
+    return records
+
+
+def compare_rounds(routes_a, routes_b, cfg) -> list[dict]:
+    """Per (query_id, preset) present in both rounds: mean path distance moved and cost change.
+
+    The record holding a preset is the one whose ``presets`` contains it. Output is ordered by
+    query then preset order of round A.
+    """
+    from .metrics import mean_path_distance
+
+    def index(routes):
+        d: dict = {}
+        for r in routes:
+            for p in r["presets"]:
+                d.setdefault((r["query_id"], p), r)
+        return d
+
+    ia, ib = index(routes_a), index(routes_b)
+    out = []
+    for (qid, p), ra in ia.items():
+        rb = ib.get((qid, p))
+        if rb is None:
+            continue
+        out.append({
+            "query_id": qid, "preset": p,
+            "moved_m": float(mean_path_distance(ra["polyline_xy"], rb["polyline_xy"], cfg.dataset.n_waypoints)),
+            "cost_a": float(ra["smooth_cost"]), "cost_b": float(rb["smooth_cost"]),
+            "cost_change": float(rb["smooth_cost"] - ra["smooth_cost"]),
+        })
+    return out
+
+
+def summary_compare(rows, cfg) -> dict:
+    """Mean/median moved distance and share of pairs moving more than ``dedupe_dist_m``."""
+    moved = np.array([r["moved_m"] for r in rows], dtype=np.float64)
+    if len(moved) == 0:
+        return {"n_pairs": 0, "mean_moved_m": 0.0, "median_moved_m": 0.0, "share_moved": 0.0}
+    return {"n_pairs": int(len(moved)), "mean_moved_m": float(moved.mean()),
+            "median_moved_m": float(np.median(moved)),
+            "share_moved": float((moved > cfg.expert.dedupe_dist_m).mean())}
+
+
+def _sha16_file(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def run_expert(site_data_folder, site_grid, tiles, queries, round: int, cfg, force: bool = False) -> dict:
+    """Plan all queries for one round; write ``round_<n>/routes.jsonl`` and ``expert.meta.json``.
+
+    Needs ``geom_cost.npy``, ``blocked_inflated.npy``, ``queries.jsonl`` and
+    ``round_<n>/sem_cost.npy``. Skips when both outputs exist and the config hash and every
+    input hash match, unless ``force``. Only this round's folder is written. Returns the meta.
+    """
+    from .config import config_hash, config_to_dict
+
+    folder = Path(site_data_folder)
+    out = folder / f"round_{int(round)}"
+    sem_path = out / "sem_cost.npy"
+    if not sem_path.is_file():
+        raise FileNotFoundError(f"{sem_path} not found: run run_semantics for round {int(round)} first")
+    for n in ("geom_cost.npy", "blocked_inflated.npy", QUERIES_NAME):
+        if not (folder / n).is_file():
+            raise FileNotFoundError(f"{folder / n} not found")
+    digest = config_hash(cfg, EXPERT_PREFIXES)
+    inputs = {
+        "blocked_inflated.npy": _sha16_file(folder / "blocked_inflated.npy"),
+        "geom_cost.npy": _sha16_file(folder / "geom_cost.npy"),
+        QUERIES_NAME: _sha16_file(folder / QUERIES_NAME),
+        f"round_{int(round)}/sem_cost.npy": _sha16_file(sem_path),
+    }
+    rpath, mpath = out / ROUTES_NAME, out / EXPERT_META
+    if not force and rpath.is_file() and mpath.is_file():
+        try:
+            old = json.loads(mpath.read_text(encoding="utf-8"))
+            if old.get("config_hash") == digest and old.get("inputs") == inputs:
+                return old
+        except (OSError, ValueError):
+            pass
+    rasters = {"geom_cost": np.load(folder / "geom_cost.npy", mmap_mode="r"),
+               "sem_cost": np.load(sem_path, mmap_mode="r"),
+               "blocked_inflated": np.load(folder / "blocked_inflated.npy", mmap_mode="r")}
+    by_tile: dict[str, list] = {}
+    for q in queries:
+        by_tile.setdefault(str(q["tile_id"]), []).append(q)
+    stats = {"dropped": 0}
+    records: list[dict] = []
+    for t in tiles:
+        qs = by_tile.get(str(t["tile_id"]))
+        if qs:
+            records.extend(plan_tile(t, qs, rasters, cfg, round, stats))
+    group_sizes: dict[str, int] = {}
+    strengths: dict[str, int] = {}
+    det: dict[str, list] = {}
+    for r in records:
+        if not r["is_shortest"]:
+            k = str(len(r["presets"]))
+            group_sizes[k] = group_sizes.get(k, 0) + 1
+        k = "fallback" if r["smooth_strength"] is None else repr(float(r["smooth_strength"]))
+        strengths[k] = strengths.get(k, 0) + 1
+        for p in r["presets"]:
+            det.setdefault(p, []).append(r["detour_ratio"])
+    full = config_to_dict(cfg)
+    config = {}
+    for pre in EXPERT_PREFIXES:
+        node = full
+        for part in pre.split("."):
+            node = node[part]
+        config[pre] = node
+    meta = {
+        "stage": "expert", "round": int(round), "config": config, "config_hash": digest,
+        "inputs": inputs,
+        "summary": {
+            "n_queries": len(queries), "n_routes": len(records),
+            "n_baseline_routes": sum(1 for r in records if r["is_shortest"]),
+            "n_dropped_queries": int(stats["dropped"]),
+            "routes_per_group_size": group_sizes,
+            "smooth_strength_histogram": strengths,
+            "mean_detour_ratio_per_preset": {p: float(np.mean(v)) for p, v in det.items()},
+        },
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    _atomic_text(rpath, "".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
+    _atomic_text(mpath, json.dumps(meta, sort_keys=True, indent=2) + "\n")
+    return meta

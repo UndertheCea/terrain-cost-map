@@ -741,3 +741,215 @@ def test_sample_tile_queries_timing_256(make_config):
     recs = sample_tile_queries(_tile(256), ras, cfg, "timing")
     print(f"sample_tile_queries 256x256: {time.perf_counter() - t0:.1f} s, {len(recs)} queries")
     assert recs
+
+
+# --- per-round planning (step 7d) ---
+
+from terrainpath.expert import (  # noqa: E402
+    compare_rounds,
+    dedupe_routes,
+    is_clear,
+    plan_tile,
+    run_expert,
+    summary_compare,
+)
+
+
+def _sem_cfg(make_config, path, extra=None):
+    o = {"semantics": {"provider": "file", "file_path": str(path)}}
+    o.update(extra or {})
+    return make_config(o)
+
+
+def _setup(site, make_config, tmp_path, name, sem=None, extra=None):
+    """align -> geometry -> queries -> semantics round 0 (file provider, or zero)."""
+    from terrainpath.semantics import run_semantics
+    extra = {**(extra or {})}
+    extra["expert"] = {"queries_per_tile": 3, **extra.get("expert", {})}
+    folder, sg, tiles = _prepare(site, make_config(), tmp_path, name)
+    if sem is None:
+        cfg = make_config({**(extra or {}), "semantics": {"provider": "zero"}})
+    else:
+        p = tmp_path / f"{name}_sem0.npy"
+        np.save(p, sem(sg.shape))
+        cfg = _sem_cfg(make_config, p, extra)
+    queries = run_queries(folder, sg, tiles, cfg)
+    run_semantics(folder, sg, 0, cfg)
+    return folder, sg, tiles, queries, cfg
+
+
+def _all_records(folder, sg, tiles, queries, cfg, rnd=0):
+    run_expert(folder, sg, tiles, queries, rnd, cfg)
+    p = folder / f"round_{rnd}" / "routes.jsonl"
+    return [json.loads(line) for line in p.read_text().splitlines()]
+
+
+def _stripe_arr(shape):
+    rows, cols = shape
+    arr = np.ones((rows, cols), np.float32)
+    arr[int(round(0.45 * rows)):int(round(0.55 * rows)), :] = 0.0
+    return arr
+
+
+def _frac_in_stripe(poly, sem, cell):
+    p = np.asarray(poly)
+    rr = np.clip((p[:, 1] / cell).astype(int), 0, sem.shape[0] - 1)
+    cc = np.clip((p[:, 0] / cell).astype(int), 0, sem.shape[1] - 1)
+    return float((sem[rr, cc] == 0).mean())
+
+
+def test_stripe_balanced_prefers_stripe(stripe_site, make_config, tmp_path):
+    folder, sg, tiles, queries, cfg = _setup(stripe_site, make_config, tmp_path, "st", sem=_stripe_arr)
+    recs = _all_records(folder, sg, tiles, queries, cfg)
+    sem = np.load(folder / "round_0" / "sem_cost.npy")
+    cell = cfg.grid.cell_size_m
+    bal, short = [], []
+    for qid in {r["query_id"] for r in recs}:
+        b = [r for r in recs if r["query_id"] == qid and "balanced" in r["presets"]]
+        s = [r for r in recs if r["query_id"] == qid and r["is_shortest"]]
+        if b and s:
+            bal.append(_frac_in_stripe(b[0]["polyline_xy"], sem, cell))
+            short.append(_frac_in_stripe(s[0]["polyline_xy"], sem, cell))
+    assert bal
+    assert sum(bal) > sum(short)
+    assert all(b >= s - 0.05 for b, s in zip(bal, short))
+
+
+def test_wall_all_routes_pass_gap(wall_site, make_config, tmp_path):
+    folder, sg, tiles, queries, cfg = _setup(wall_site, make_config, tmp_path, "wl")
+    recs = _all_records(folder, sg, tiles, queries, cfg)
+    assert recs
+    infl = np.load(folder / "blocked_inflated.npy")
+    cost = np.where(infl, np.inf, 1.0)
+    for r in recs:
+        assert is_clear(cost, np.array(r["polyline_xy"]), cfg.grid.cell_size_m, cfg.expert.valid_sample_frac)
+
+
+def test_record_invariants(flat_site, make_config, tmp_path):
+    from terrainpath.fusion import expert_cost_map
+    extra = {"expert": {"keepout": {"query_share": 0.7}}}
+    folder, sg, tiles, queries, cfg = _setup(flat_site, make_config, tmp_path, "inv", extra=extra)
+    recs = _all_records(folder, sg, tiles, queries, cfg)
+    assert recs and any(q["keepout"] for q in queries)
+    qd = {q["query_id"]: q for q in queries}
+    tl = {t["tile_id"]: t for t in tiles}
+    infl = np.load(folder / "blocked_inflated.npy")
+    cell, nw = cfg.grid.cell_size_m, cfg.dataset.n_waypoints
+    for r in recs:
+        q, t = qd[r["query_id"]], tl[r["tile_id"]]
+        off = np.array([t["col0"] * cell, t["row0"] * cell])
+        json.dumps(r)
+        assert r["round"] == 0 and r["route_id"].startswith(r["query_id"] + "_r")
+        poly = np.array(r["polyline_xy"])
+        assert list(poly[0]) == [round(v, 4) for v in q["start_xy"]]
+        assert list(poly[-1]) == [round(v, 4) for v in q["goal_xy"]]
+        uv = np.array(r["waypoints_uv"])
+        assert uv.shape == (nw, 2) and np.all(np.abs(uv) <= 1.0)
+        want = to_tile_frame([np.array(q["start_xy"]) - off, np.array(q["goal_xy"]) - off], t["size"], cell)
+        assert np.allclose(uv[0], want[0], atol=1e-6) and np.allclose(uv[-1], want[1], atol=1e-6)
+        assert r["smooth_cost"] <= (1 + cfg.expert.smooth.cost_margin) * r["raw_cost"] + 1e-9
+        win = (slice(t["row0"], t["row0"] + t["size"]), slice(t["col0"], t["col0"] + t["size"]))
+        cost = expert_cost_map(np.ones((t["size"],) * 2, np.float32), infl[win],
+                               rasterise_keepout_tile(q["keepout"], t["size"]))
+        assert is_clear(cost, poly - off, cell, cfg.expert.valid_sample_frac)
+        assert set(r["costs_by_preset"]) == {"cautious", "balanced", "direct", "shortest"}
+    for qid in {r["query_id"] for r in recs}:
+        assert sum(r["is_shortest"] for r in recs if r["query_id"] == qid) == 1
+
+
+def _route(presets, poly, shortest=False):
+    return {"presets": presets, "weights": {p: [1.0, 1.0] for p in presets},
+            "polyline": np.array(poly, float), "is_shortest": shortest}
+
+
+def test_dedupe_routes(make_config):
+    cfg = make_config()
+    line = [[0, 0], [10, 0]]
+    far = [[0, 5], [10, 5]]
+    out = dedupe_routes([_route(["cautious"], line), _route(["balanced"], line),
+                         _route(["direct"], far), _route(["shortest"], line, True)], cfg)
+    assert [o["presets"] for o in out] == [["cautious", "balanced"], ["direct"], ["shortest"]]
+    assert set(out[0]["weights"]) == {"cautious", "balanced"}
+    assert out[2]["is_shortest"] and not out[0]["is_shortest"]
+    out2 = dedupe_routes([_route(["shortest"], line, True), _route(["direct"], line)], cfg)
+    assert [o["presets"] for o in out2] == [["shortest"], ["direct"]]
+
+
+def test_compare_rounds(stripe_site, make_config, tmp_path):
+    from terrainpath.semantics import run_semantics
+    folder, sg, tiles, queries, cfg = _setup(stripe_site, make_config, tmp_path, "cmp", sem=_stripe_arr)
+    a = _all_records(folder, sg, tiles, queries, cfg)
+    rows = compare_rounds(a, a, cfg)
+    assert rows and all(r["moved_m"] == 0.0 and r["cost_change"] == 0.0 for r in rows)
+    assert summary_compare(rows, cfg)["share_moved"] == 0.0
+    p2 = tmp_path / "cmp_sem1.npy"
+    np.save(p2, _stripe_arr(sg.shape[::-1]).T.copy())  # stripe turned 90 degrees
+    cfg2 = _sem_cfg(make_config, p2)
+    run_semantics(folder, sg, 1, cfg2)
+    b = _all_records(folder, sg, tiles, queries, cfg2, rnd=1)
+    s = summary_compare(compare_rounds(a, b, cfg), cfg)
+    assert s["n_pairs"] > 0 and s["mean_moved_m"] > 0 and s["share_moved"] > 0
+    assert summary_compare([], cfg)["n_pairs"] == 0
+
+
+def test_run_expert_files_skip_rounds(stripe_site, make_config, tmp_path):
+    from terrainpath.semantics import run_semantics
+    folder, sg, tiles, queries, cfg = _setup(stripe_site, make_config, tmp_path, "re", sem=_stripe_arr)
+    meta = run_expert(folder, sg, tiles, queries, 0, cfg)
+    rp, mp = folder / "round_0" / "routes.jsonl", folder / "round_0" / "expert.meta.json"
+    assert rp.is_file() and mp.is_file() and meta["stage"] == "expert"
+    s = meta["summary"]
+    assert s["n_queries"] == len(queries) and s["n_routes"] == len(rp.read_text().splitlines())
+    assert s["n_baseline_routes"] + sum(s["routes_per_group_size"].values()) == s["n_routes"]
+    text = mp.read_text()
+    assert str(tmp_path) not in text and "\\" not in text
+    mt = rp.stat().st_mtime_ns
+    run_expert(folder, sg, tiles, queries, 0, cfg)
+    assert rp.stat().st_mtime_ns == mt
+    # changed semantics content reruns
+    p2 = tmp_path / "re_sem_b.npy"
+    np.save(p2, np.full(sg.shape, 0.5, np.float32))
+    cfg2 = _sem_cfg(make_config, p2)
+    run_semantics(folder, sg, 0, cfg2)
+    run_expert(folder, sg, tiles, queries, 0, cfg2)
+    assert rp.stat().st_mtime_ns != mt
+    # round 1 leaves round 0 and the queries untouched
+    before = {f.name: f.read_bytes() for f in (folder / "round_0").iterdir()}
+    qbefore = (folder / "queries.jsonl").read_bytes()
+    run_semantics(folder, sg, 1, cfg)
+    run_expert(folder, sg, tiles, queries, 1, cfg)
+    assert {f.name: f.read_bytes() for f in (folder / "round_0").iterdir()} == before
+    assert (folder / "queries.jsonl").read_bytes() == qbefore
+    assert (folder / "round_1" / "routes.jsonl").is_file()
+    # two fresh runs are byte-identical
+    f2, sg2, tiles2, q2, c2 = _setup(stripe_site, make_config, tmp_path, "re2", sem=_stripe_arr)
+    run_expert(f2, sg2, tiles2, q2, 0, c2)
+    run_expert(folder, sg, tiles, queries, 0, cfg, force=True)  # back to the stripe semantics
+    run_semantics(folder, sg, 0, cfg, force=True)
+    run_expert(folder, sg, tiles, queries, 0, cfg)
+    for n in ("routes.jsonl", "expert.meta.json"):
+        assert (f2 / "round_0" / n).read_bytes() == (folder / "round_0" / n).read_bytes()
+
+
+def test_run_expert_requires_semantics(flat_site, make_config, tmp_path):
+    cfg = make_config()
+    folder, sg, tiles = _prepare(flat_site, cfg, tmp_path, "nosem")
+    queries = run_queries(folder, sg, tiles, cfg)
+    with pytest.raises(FileNotFoundError):
+        run_expert(folder, sg, tiles, queries, 0, cfg)
+
+
+def test_planners_agree(flat_site, make_config, tmp_path):
+    folder, sg, tiles, queries, cfg = _setup(flat_site, make_config, tmp_path, "pl")
+    ras = {"geom_cost": np.load(folder / "geom_cost.npy"),
+           "sem_cost": np.load(folder / "round_0" / "sem_cost.npy"),
+           "blocked_inflated": np.load(folder / "blocked_inflated.npy")}
+    cfg_a = make_config({"expert": {"planner": "astar"}, "semantics": {"provider": "zero"}})
+    t = next(t for t in tiles if any(q["tile_id"] == t["tile_id"] for q in queries))
+    qs = [q for q in queries if q["tile_id"] == t["tile_id"]][:3]
+    da = {(r["query_id"], tuple(r["presets"])): r["planner_cost"] for r in plan_tile(t, qs, ras, cfg_a, 0)}
+    db = {(r["query_id"], tuple(r["presets"])): r["planner_cost"] for r in plan_tile(t, qs, ras, cfg, 0)}
+    common = set(da) & set(db)
+    assert common
+    for k in common:
+        assert da[k] == pytest.approx(db[k], rel=1e-6)
