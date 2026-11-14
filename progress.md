@@ -1,6 +1,6 @@
 # Terrain Traversal Path Diffusion: Roadmap and Design Decisions
 
-Revision 4 · 2026-11-13 · the one-way pipeline is replaced by an iterative loop with the VLM inside it
+Revision 5 · 2026-11-14 · findings from the build so far added; the design is unchanged from revision 4
 
 Implementation instructions for the building blocks are in [implementation.md](implementation.md).
 
@@ -72,6 +72,24 @@ flowchart TD
 | 11-13 | Scores to cost | The bootstrapped-LLM paper's method: repeated VLM scores, Bayesian bootstrap, risk-adjusted cost |
 | 11-13 | True cost | Not needed for training |
 | 11-13 | Terrain scale | Start at 1/4 and look at the result |
+| 11-14 | Step limit | Height change is measured per cell length, so the step limit no longer acts as a second, stricter slope limit |
+
+## Findings from the build so far (11-14)
+
+The building blocks in [implementation.md](implementation.md) are being built by a separate agent. Site loading, alignment, geometry, the cost belief, cost fusion, the planners, route smoothing, query sampling and the metrics are done and tested. Per-round route planning, the dataset writer and the pipeline runner are still to come. Nothing can be trained yet: no routes have been written, and the model itself is outside this build.
+
+Two things turned up that need a decision.
+
+**The sample site is too steep for the kart.** Shrinking the terrain by the same factor in every direction leaves every slope as it was, so 1/4 scale does not make a mountain gentler. Joshimath has a median slope of 34.6 degrees, and only 13 % of it is under the provisional 20 degree limit. Development now uses the gentlest 1280 m window of the site, where 62 % is under 15.8 degrees. The options are gentler sites, a smaller scale for height than for distance (which does flatten the ground, and is already a separate setting), or a higher slope limit once the kart's real one is known.
+
+**The neutral prior for unscored ground stops the loop early.** A small simulation stands in for the loop: a hidden danger value per patch, a noisy scorer in place of the VLM, the planner in place of the model. The best route needs a safe crossing two patches to the side of the straight line.
+
+| Assumed danger of unscored ground | Result over 10 rounds | Patches scored, of 64 |
+| --- | --- | --- |
+| 0.5 (the current default; ordinary ground is 0.3) | Tries the two neighbouring crossings, finds them bad, returns to its first route and stays. Never finds the safe crossing | 13 |
+| 0.3 (same as ordinary ground) | Finds the safe crossing by round 5 at the latest and stays on it, in all 6 seeds tried | 23 to 33 |
+
+This is hard question 3 with numbers on it. The simulation has one proposed path per round; the real model samples several, which is a second source of exploration this test does not have. The test is `tests/test_loop_properties.py`.
 
 ## Problem statement
 
@@ -171,7 +189,7 @@ Agreed that training needs no true cost. But the loop grades itself: the VLM tha
 
 Unscored patches need a cost, and the choice steers the loop. If unscored ground looks expensive, routes stay in already-scored corridors and the loop never finds better ones. If it looks cheap, routes wander into unknown ground and the labels are unreliable until it is scored.
 
-**Position:** start with a neutral prior and a rule that every round spends a fixed share of its VLM calls on unscored patches near proposed paths. The risk measure already handles the other half: a patch with few or conflicting scores gets a cautious cost.
+**Position (revised 11-14):** unscored ground should start no more expensive than ordinary scored ground, and every round should spend a fixed share of its VLM calls on unscored patches near proposed paths. The first half is new: in simulation a prior of 0.5 against ordinary ground at 0.3 was enough to stop the loop after three rounds (see the findings above). The risk measure handles the other side: a patch with few or conflicting scores gets a cautious cost. The two pull against each other, since the risk measure makes thinly scored ground dearer, so the prior and the risk level have to be tuned together.
 
 ### 4. Applying the paper to terrain
 
@@ -251,12 +269,15 @@ The largest risk is that the loop only confirms the VLM's first impressions; the
 | Routes never leave scored corridors | Share of scored patches stops growing early | Raise the share of calls spent on unscored ground |
 | VLM cost grows too large | Calls per round exceed the budget | Fewer scores per patch; coarser patches; fewer sites in the loop |
 | Geometry too smooth at 1/4 | Slope map nearly uniform | Stronger shrinking on larger sites |
+| Site too steep for the kart (seen on Joshimath) | Most of the site blocked; few tiles with room for a route | Gentler sites; a smaller scale for height than for distance |
 
 Still open:
 
 - [ ] What is the yardstick? (hard question 2)
 - [ ] Which VLM, and what is the budget for calls per round?
 - [ ] What are the kart's maximum slope, side slope and step height?
+- [ ] Steep sites: pick gentler sites, flatten with a smaller height scale, or both? (findings, 11-14)
+- [ ] What should unscored ground cost at the start? Recommended: the same as ordinary ground, not 0.5 (findings, 11-14)
 - [ ] Does the kart carry a camera, or will Stage 2 have another bird's-eye colour source?
 - [ ] What does the Oren system output, and at what resolution?
 - [ ] Will the dataset be published?

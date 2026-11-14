@@ -90,7 +90,7 @@ These facts were checked against the generator's source and its two sample world
 | The terrain extent is in the world file: the first `<heightmap>` element's `<size>` holds three numbers, east-west metres, north-south metres, and height range in metres | Parse it from `*.world`, or from `model.sdf` when present |
 | `height_map.png` is 16-bit grayscale (8-bit for Fortress), always square, with side 257, 513, 1025, 2049 or 4097 | Read the bit depth from the file; do not assume |
 | The height map is *stretched* to that square from the site's bounding box | Its pixels are not square on the ground. Use the east-west and north-south extents separately |
-| Pixel value 0 is the lowest point and the maximum value is the highest | Height in metres = pixel value / maximum value x height range |
+| Pixel values run from about 0 at the lowest point to about the bit-depth maximum (65535 or 255) at the highest. Not exactly: Joshimath runs 11 to 65491 | Height in metres = pixel value / bit-depth maximum x height range. Never divide by the image's own largest value |
 | The elevation source is about 30 m per sample, then blurred | The height map is smooth. Interpolate it smoothly (cubic), never nearest |
 | `aerial.png` has uniform ground scale. A non-square site is *padded* to a square with gray (128, 128, 128) on the bottom or right | Ground metres per pixel = larger extent / image side. Only the top-left region is real |
 | Ground outside the drawn polygon is painted the same gray | Build a validity mask from it |
@@ -114,7 +114,7 @@ One YAML file, loaded into typed, immutable objects. Unknown keys are an error. 
 | `grid.height_smooth_sigma_cells` | 0 | Optional extra Gaussian smoothing of the height grid |
 | `kart.width_m`, `kart.length_m` | 0.4, 0.7 | Kart footprint |
 | `kart.max_slope_deg` | 20 (provisional) | Steeper cells are blocked |
-| `kart.max_step_m` | 0.08 (provisional) | Larger height jumps between neighbours are blocked |
+| `kart.max_step_m` | 0.08 (provisional) | Larger height changes per cell length are blocked. Keep it above tan(`kart.max_slope_deg`) x `grid.cell_size_m` (0.073 at the defaults), or it becomes the real slope limit |
 | `kart.inflate_radius_m` | 0.4 (provisional) | Blocked cells grow by this radius, the circle containing the kart |
 | `geometry.slope_power` | 2 | Shape of the slope cost curve |
 | `semantics.provider` | `belief` | `belief`, `zero` or `file` |
@@ -195,7 +195,8 @@ Reads `height.npy`, `valid.npy`. Writes `slope_deg.npy`, `step_m.npy`, `geom_cos
 | Function | Takes | Returns | Main idea |
 | --- | --- | --- | --- |
 | `slope_map` | height grid, cell size | slope in degrees | Height gradient by central differences; angle of the steepest direction |
-| `step_map` | height grid | metres | Largest absolute height difference to any of the 8 neighbours |
+| `step_map` | height grid | metres | Largest height change per cell length to any of the 8 neighbours: the absolute difference, divided by the square root of 2 for diagonal neighbours. Changed 11-14: without the division a smooth slope facing a diagonal reads 41 % higher, and the 0.08 m step limit blocked everything over 15.8 degrees although the slope limit says 20 |
+| `step_limit_as_slope_deg` | step limit, cell size | degrees | The slope of smooth ground at which the step limit starts to block: atan(step / cell). For reporting and tests |
 | `geometry_cost` | slope, step, kart config, power | float32 in 0 to 1 | Slope as a fraction of the kart's limit, raised to the power; 1 at or beyond the limit |
 | `blocked_mask` | slope, step, valid, kart config | bool | True where slope or step exceeds the limit, or the cell is not valid |
 | `inflate_mask` | mask, radius in metres, cell size | bool | Grow blocked regions by a disc of that radius, so a path for the kart's centre keeps its body clear |
