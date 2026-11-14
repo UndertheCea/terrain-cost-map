@@ -63,6 +63,8 @@ expert:
   route_sample_frac: 0.25       # route_cost sample step as fraction of a cell
   valid_sample_frac: 0.1        # blocked-cell clearance check sample step, fraction of a cell
   planner: batch                # batch | astar
+  query_preset: balanced        # preset whose geometry weight plans query candidates (semantic weight 0)
+  max_attempts_per_query: 50    # start/goal draws tried per candidate query before giving up
 dataset:
   n_waypoints: 64               # resampled route length
   height_norm_m: 5.0            # height normalisation; provisional

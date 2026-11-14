@@ -58,6 +58,8 @@ Maintained by the supervisor. Records every place where implementation.md was si
 | `expert.route_sample_frac` | 0.25 | `route_cost` / `is_valid` sample step, as a fraction of a cell |
 | `expert.smooth.shortcut_lookahead` | 40 | Shortcutting scans candidate end points upward and stops after this many consecutive failures; the exact scan took 6.4 s on a 646-cell path, this takes 0.55 s. Provisional |
 | `expert.valid_sample_frac` | 0.1 | Dense clearance check (no point of a path in a blocked cell), as a fraction of a cell. `route_cost`'s 0.25-cell sampling can clip a blocked corner unseen; a test caught exactly that |
+| `expert.query_preset` | `balanced` | Section 7.8 says query candidates are planned "on the geometry-only cost" without a weight; this preset's geometry weight is used, semantic weight 0 |
+| `expert.max_attempts_per_query` | 50 | Retry limit when drawing a start and a far-enough goal in the same free region |
 | `expert.planner` | `batch` | Which planner `plan_tile` uses: `batch` (scikit-image) or `astar` |
 | `expert.smooth.strengths` | [1.0, 0.25, 0.1, 0.04, 0.01] | The guide only says "a decreasing list"; A12 units |
 | `viz.*` | see default.yaml | Hillshade angles, preview size, preset shown in cost previews, blind-check sample size |

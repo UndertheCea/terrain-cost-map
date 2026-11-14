@@ -143,6 +143,8 @@ class ExpertCfg:
     route_sample_frac: float = 0.25
     valid_sample_frac: float = 0.1
     planner: str = "batch"
+    query_preset: str = "balanced"
+    max_attempts_per_query: int = 50
 
 
 @dataclass(frozen=True)
@@ -359,8 +361,11 @@ def _build_expert(d: dict) -> ExpertCfg:
     _require(0 < rsf <= 1, p + "route_sample_frac", "must be in (0, 1]")
     pl = _str(p + "planner", d["planner"])
     _require(pl in ("batch", "astar"), p + "planner", "must be 'batch' or 'astar'")
+    qp = _str(p + "query_preset", d["query_preset"])
+    ma = _int(p + "max_attempts_per_query", d["max_attempts_per_query"])
+    _require(ma >= 1, p + "max_attempts_per_query", "must be >= 1")
     return ExpertCfg(q, cf, msf, mss, bins, KeepoutCfg(qs, mz, size),
-                     SmoothCfg(tol, marg, st, la), dd, rsf, vsf, pl)
+                     SmoothCfg(tol, marg, st, la), dd, rsf, vsf, pl, qp, ma)
 
 
 def _build_dataset(d: dict) -> DatasetCfg:
@@ -444,6 +449,8 @@ def _from_dict(d: dict) -> Config:
     _require(viz.cost_preview_preset == RESERVED_PRESET
              or viz.cost_preview_preset in fusion.preset_names(),
              "viz.cost_preview_preset", "must be a fusion preset name or 'shortest'")
+    _require(expert.query_preset == RESERVED_PRESET or expert.query_preset in fusion.preset_names(),
+             "expert.query_preset", "must be a fusion preset name or 'shortest'")
     return Config(seed, paths, site, scale, grid, validity, align, kart, geometry, semantics,
                   belief, fusion, tiles, expert, dataset, viz)
 
