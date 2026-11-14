@@ -61,9 +61,27 @@ def test_step_map_single_cell():
     s = step_map(h)
     assert s.dtype == np.float32
     assert s[2, 2] == pytest.approx(0.3)
-    assert s[1, 1] == pytest.approx(0.3) and s[2, 3] == pytest.approx(0.3)
+    assert s[2, 3] == pytest.approx(0.3)
+    assert s[1, 1] == pytest.approx(0.3 / np.sqrt(2))  # diagonal neighbour: per cell length
     assert s[0, 0] == 0 and s[0, 2] == 0
     assert step_map(np.ones((4, 4)))[0, 0] == 0
+
+
+@pytest.mark.parametrize("direction", [(1.0, 0.0), (0.0, 1.0), (0.7071068, 0.7071068), (0.6, 0.8)])
+def test_step_does_not_override_slope_limit(direction):
+    """Smooth ground under the slope limit is never blocked by the step limit (spec note N1),
+    whichever way it faces; ground over the slope limit is blocked."""
+    c = Config().grid.cell_size_m
+    assert geometry.step_limit_as_slope_deg(KART.max_step_m, c) > KART.max_slope_deg
+    r, q = np.mgrid[0:40, 0:40] * c
+    valid = np.ones((40, 40), bool)
+    for deg, expect_blocked in ((KART.max_slope_deg - 1.0, False), (KART.max_slope_deg + 3.0, True)):
+        h = np.tan(np.radians(deg)) * (direction[0] * q + direction[1] * r)
+        slope, step = slope_map(h, c), step_map(h)
+        assert step.max() <= np.tan(np.radians(deg)) * c * 1.0001
+        b = blocked_mask(slope, step, valid, KART)
+        assert bool(b[2:-2, 2:-2].all()) is expect_blocked
+        assert bool(b[2:-2, 2:-2].any()) is expect_blocked
 
 
 def test_blocked_mask():

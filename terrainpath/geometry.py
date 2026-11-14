@@ -31,18 +31,35 @@ def slope_map(height: np.ndarray, cell_size: float) -> np.ndarray:
 
 
 def step_map(height: np.ndarray) -> np.ndarray:
-    """Largest absolute height difference to any of the 8 neighbours, metres."""
+    """Largest height change per cell length to any of the 8 neighbours, metres.
+
+    A diagonal neighbour is sqrt(2) cells away, so its difference is divided by sqrt(2).
+    Without that, the same smooth slope reads 41 % higher when it faces a diagonal, and
+    ``kart.max_step_m`` becomes a second, stricter slope limit (spec note N1).
+    """
     h = np.asarray(height, dtype=np.float32)
     p = np.pad(h, 1, mode="edge")
     rows, cols = h.shape
     out = np.zeros_like(h)
+    inv_diag = np.float32(1.0 / np.sqrt(2.0))
     for dr in (-1, 0, 1):
         for dc in (-1, 0, 1):
             if dr == 0 and dc == 0:
                 continue
             nb = p[1 + dr:1 + dr + rows, 1 + dc:1 + dc + cols]
-            np.maximum(out, np.abs(h - nb), out=out)
+            diff = np.abs(h - nb)
+            if dr and dc:
+                diff *= inv_diag
+            np.maximum(out, diff, out=out)
     return out
+
+
+def step_limit_as_slope_deg(max_step_m: float, cell_size: float) -> float:
+    """Slope of smooth ground at which the step limit starts to block: atan(step / cell).
+
+    If this is below ``kart.max_slope_deg``, the step limit is the real slope limit.
+    """
+    return float(np.degrees(np.arctan(max_step_m / cell_size)))
 
 
 def geometry_cost(slope_deg: np.ndarray, step_m: np.ndarray, kart_cfg, power: float) -> np.ndarray:
