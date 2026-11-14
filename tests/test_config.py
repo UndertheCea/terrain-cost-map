@@ -44,7 +44,7 @@ def test_dev_override():
     assert cfg.site.crop_m == (8800.0, 9800.0, 10080.0, 11080.0)
     assert cfg.dataset.split.train == ("Joshimath",)
     exp = config_to_dict(Config())
-    exp["site"]["crop_m"] = [6000.0, 3000.0, 7000.0, 4000.0]
+    exp["site"]["crop_m"] = [8800.0, 9800.0, 10080.0, 11080.0]
     exp["dataset"]["split"]["train"] = ["Joshimath"]
     assert config_to_dict(cfg) == exp
 
