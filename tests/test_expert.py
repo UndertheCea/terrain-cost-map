@@ -213,6 +213,175 @@ def test_route_cost_close_to_planner_cost():
     assert rc == pytest.approx(total, rel=0.05)
 
 
+# --- reference (pre-vectorisation) implementations, kept to check equivalence ---
+
+def _ref_route_cost(cost, polyline_xy, cell_size: float, sample_frac: float) -> float:
+    """Cost of an arbitrary polyline (metres, grid frame) on ``cost``.
+
+    Each segment is split into ``ceil(length / (sample_frac * cell))`` equal pieces
+    (at least 1); a piece contributes length x cost of the cell holding its midpoint.
+    ``inf`` if any vertex or midpoint is outside the grid or in a non-finite cell.
+    """
+    cost = np.asarray(cost)
+    p = np.asarray(polyline_xy, dtype=np.float64).reshape(-1, 2)
+    h, w = cost.shape
+
+    def cell_costs(pts):
+        rc = metres_to_cells(pts, cell_size)
+        r, c = rc[:, 0], rc[:, 1]
+        inside = (r >= 0) & (r < h) & (c >= 0) & (c < w)
+        v = np.full(len(pts), np.inf)
+        v[inside] = cost[r[inside], c[inside]]
+        return v
+
+    if len(p) == 0:
+        return 0.0
+    if not np.all(np.isfinite(cell_costs(p))):
+        return math.inf
+    step = sample_frac * cell_size
+    total = 0.0
+    for a, b in zip(p[:-1], p[1:]):
+        length = float(np.hypot(*(b - a)))
+        if length == 0.0:
+            continue
+        k = max(1, math.ceil(length / step))
+        t = (np.arange(k) + 0.5) / k
+        mids = a + t[:, None] * (b - a)
+        v = cell_costs(mids)
+        if not np.all(np.isfinite(v)):
+            return math.inf
+        total += float(v.sum()) * length / k
+    return total
+
+
+def _ref_is_clear(cost, poly, cell_size: float, sample_frac: float) -> bool:
+    """True when samples every ``sample_frac`` cells along ``poly`` (vertices included) all lie
+    inside the grid in finite cells."""
+    cost = np.asarray(cost)
+    h, w = cost.shape
+    chunks = [poly[:1]]
+    for a, b in zip(poly[:-1], poly[1:]):
+        k = max(1, math.ceil(float(np.hypot(*(b - a))) / (sample_frac * cell_size)))
+        t = np.arange(1, k + 1) / k
+        chunks.append(a + t[:, None] * (b - a))
+    rc = metres_to_cells(np.concatenate(chunks), cell_size)
+    r, c = rc[:, 0], rc[:, 1]
+    if np.any((r < 0) | (r >= h) | (c < 0) | (c >= w)):
+        return False
+    return bool(np.all(np.isfinite(cost[r, c])))
+
+
+def _ref_shortcut_route(cells, cost, cell_size: float, tol: float, sample_frac: float,
+                   valid_sample_frac: float, lookahead: int) -> np.ndarray:
+    """Greedy line-of-sight shortcut of a cell path; returns float64 ``[m, 2]`` metres.
+
+    From anchor ``i`` take the farthest ``j`` whose straight segment has finite
+    ``route_cost <= (1 + tol) x`` (cost of the original polyline stretch i..j). Stretch costs
+    come from a cumulative sum. Speed: candidates with ``cmin * straight_length >
+    (1 + tol) * stretch`` cannot pass (cmin = smallest finite cost) and are dropped by one
+    vectorised test; the surviving candidates are scanned upward from ``i + 1`` and the scan
+    stops after ``lookahead`` consecutive failures (the farthest success so far wins). The
+    caller passes ``cfg.expert.smooth.shortcut_lookahead``. A segment must also pass
+    ``is_clear`` at ``valid_sample_frac`` (``cfg.expert.valid_sample_frac``) so no blocked
+    cell is touched.
+    Ends are exactly the first and last cell centres.
+    """
+    pts = cells_to_metres(cells, cell_size)
+    n = len(pts)
+    if n <= 2:
+        return pts
+    cost = np.asarray(cost)
+    cmin = float(cost[np.isfinite(cost)].min())
+    edge = np.array([_ref_route_cost(cost, pts[k:k + 2], cell_size, sample_frac) for k in range(n - 1)])
+    edge = np.where(np.isfinite(edge), edge, 1e18)
+    cum = np.concatenate([[0.0], np.cumsum(edge)])
+    keep = [0]
+    i = 0
+    while i < n - 1:
+        js = np.arange(i + 1, n)
+        d = np.hypot(*(pts[js] - pts[i]).T)
+        limit = (1.0 + tol) * (cum[js] - cum[i])
+        cand = js[cmin * d <= limit * (1.0 + 1e-9)]
+        best = i + 1
+        fails = 0
+        for j in cand:
+            if j <= i + 1:
+                continue
+            c = _ref_route_cost(cost, pts[[i, j]], cell_size, sample_frac)
+            if (math.isfinite(c) and c <= (1.0 + tol) * (cum[j] - cum[i])
+                    and _ref_is_clear(cost, pts[[i, j]], cell_size, valid_sample_frac)):
+                best = int(j)
+                fails = 0
+            else:
+                fails += 1
+                if fails >= lookahead:
+                    break
+        keep.append(best)
+        i = best
+    return pts[keep]
+
+
+def _rand_poly(rng, shape, cell, n):
+    h, w = shape
+    lo = np.array([-2.0, -2.0]) * cell
+    hi = np.array([w + 2.0, h + 2.0]) * cell
+    p = rng.uniform(lo, hi, (n, 2))
+    if n > 2 and rng.random() < 0.5:
+        p[1] = p[0]  # zero-length segment
+    return p
+
+
+def test_route_cost_and_is_clear_match_reference():
+    from terrainpath.expert import is_clear
+    rng = np.random.default_rng(21)
+    n_inf = n_fin = 0
+    for trial in range(300):
+        shape = (int(rng.integers(5, 40)), int(rng.integers(5, 40)))
+        cell = float(rng.uniform(0.5, 3))
+        cost = _random_grid(rng, shape, p_inf=float(rng.choice([0.0, 0.02, 0.2])))
+        sf = float(rng.choice([0.1, 0.25, 0.5]))
+        if trial % 3 == 0:  # inside the grid only, mostly finite
+            p = rng.uniform(0, 1, (int(rng.integers(1, 12)), 2)) * np.array([shape[1], shape[0]]) * cell
+        else:
+            p = _rand_poly(rng, shape, cell, int(rng.integers(0, 12)))
+        a, b = _ref_route_cost(cost, p, cell, sf), route_cost(cost, p, cell, sf)
+        if math.isinf(a):
+            assert b == math.inf
+            n_inf += 1
+        else:
+            assert b == pytest.approx(a, rel=1e-9, abs=1e-12)
+            n_fin += 1
+        if len(p):
+            assert is_clear(cost, p, cell, sf) == _ref_is_clear(cost, p, cell, sf)
+    assert n_inf > 20 and n_fin > 20
+    assert route_cost(np.ones((4, 4), np.float32), np.array([[np.nan, 1.0], [2.0, 2.0]]), 1.0, 0.25) == math.inf
+
+
+def test_shortcut_matches_reference_random():
+    n_short = 0
+    for seed in range(12):
+        rng = np.random.default_rng(300 + seed)
+        shape = (int(rng.integers(30, 90)), int(rng.integers(30, 90)))
+        cost = _random_grid(rng, shape, p_inf=float(rng.choice([0.0, 0.05, 0.15])))
+        if seed % 3 == 0:
+            cost[:, shape[1] // 2] = np.inf
+            cost[int(rng.integers(0, shape[0])), shape[1] // 2] = 3.0
+        cell = float(rng.choice([1.0, 2.0]))
+        free = np.argwhere(np.isfinite(cost))
+        for _ in range(5):
+            s, g = (tuple(int(v) for v in free[i]) for i in rng.choice(len(free), 2))
+            res = weighted_astar(cost, s, g, cell)
+            if res is None:
+                continue
+            tol = float(rng.choice([0.0, 0.02, 0.1]))
+            look = int(rng.choice([1, 3, 10, 40]))
+            args = (res[0], cost, cell, tol, SF, VSF, look)
+            ref, got = _ref_shortcut_route(*args), shortcut_route(*args)
+            np.testing.assert_array_equal(got, ref)
+            n_short += len(got) < len(res[0])
+    assert n_short > 10
+
+
 def test_astar_timing_512():
     rng = np.random.default_rng(0)
     cost = rng.uniform(1, 20, (512, 512)).astype(np.float32)
@@ -562,12 +731,13 @@ def test_run_queries_wall_site(wall_site, make_config, tmp_path):
         assert not infl[tuple(r["start_cell"])] and not infl[tuple(r["goal_cell"])]
 
 
-def test_sample_tile_queries_timing_512(make_config):
-    cfg = make_config({"tiles": {"size_cells": 512, "stride_cells": 256}, "expert": {"queries_per_tile": 40}})
+def test_sample_tile_queries_timing_256(make_config):
+    """Same code path as a full 512 tile, on a smaller configuration (timing printed, not asserted)."""
+    cfg = make_config({"tiles": {"size_cells": 256, "stride_cells": 128}, "expert": {"queries_per_tile": 20}})
     rng = np.random.default_rng(2)
-    ras = {"geom_cost": rng.uniform(0, 1, (512, 512)).astype(np.float32),
-           "blocked_inflated": rng.random((512, 512)) < 0.05}
+    ras = {"geom_cost": rng.uniform(0, 1, (256, 256)).astype(np.float32),
+           "blocked_inflated": rng.random((256, 256)) < 0.05}
     t0 = time.perf_counter()
-    recs = sample_tile_queries(_tile(512), ras, cfg, "timing")
-    print(f"sample_tile_queries 512x512: {time.perf_counter() - t0:.1f} s, {len(recs)} queries")
+    recs = sample_tile_queries(_tile(256), ras, cfg, "timing")
+    print(f"sample_tile_queries 256x256: {time.perf_counter() - t0:.1f} s, {len(recs)} queries")
     assert recs

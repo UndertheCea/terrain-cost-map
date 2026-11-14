@@ -163,43 +163,64 @@ def path_length(polyline_xy) -> float:
     return float(np.hypot(*np.diff(p, axis=0).T).sum())
 
 
+def _lookup(cost, pts, cell_size: float) -> np.ndarray:
+    """Cost of the cell holding each point (``inf`` outside the grid or for non-finite points)."""
+    h, w = cost.shape
+    fr = np.floor(pts[:, 1] / cell_size)
+    fc = np.floor(pts[:, 0] / cell_size)
+    inside = (fr >= 0) & (fr < h) & (fc >= 0) & (fc < w)  # False for nan
+    v = np.full(len(pts), np.inf)
+    v[inside] = cost[fr[inside].astype(np.int64), fc[inside].astype(np.int64)]
+    return v
+
+
+def _pieces(k: np.ndarray):
+    """For piece counts ``k`` (int [m]) -> (segment index, local index) of every piece."""
+    seg = np.repeat(np.arange(len(k)), k)
+    start = np.cumsum(k) - k
+    return seg, np.arange(seg.size) - start[seg]
+
+
+def _segment_costs(cost, a, b, cell_size: float, sample_frac: float) -> np.ndarray:
+    """``route_cost`` of each segment ``a[m] -> b[m]`` at once (``inf`` where its endpoints or
+    any piece midpoint is outside the grid / non-finite; zero-length segments cost 0)."""
+    d = b - a
+    length = np.hypot(d[:, 0], d[:, 1])
+    k = np.maximum(1, np.ceil(length / (sample_frac * cell_size))).astype(np.int64)
+    k[length == 0.0] = 0
+    seg, loc = _pieces(k)
+    t = (loc + 0.5) / k[seg]
+    v = _lookup(cost, a[seg] + t[:, None] * d[seg], cell_size)
+    sums = np.zeros(len(a))
+    nz = k > 0
+    if v.size:
+        sums[nz] = np.add.reduceat(v, (np.cumsum(k) - k)[nz])
+    out = sums * length / np.maximum(k, 1)
+    bad = ~np.isfinite(_lookup(cost, a, cell_size)) | ~np.isfinite(_lookup(cost, b, cell_size))
+    out[bad] = np.inf
+    return out
+
+
 def route_cost(cost, polyline_xy, cell_size: float, sample_frac: float) -> float:
     """Cost of an arbitrary polyline (metres, grid frame) on ``cost``.
 
     Each segment is split into ``ceil(length / (sample_frac * cell))`` equal pieces
     (at least 1); a piece contributes length x cost of the cell holding its midpoint.
     ``inf`` if any vertex or midpoint is outside the grid or in a non-finite cell.
+    Vectorised over all segments.
     """
     cost = np.asarray(cost)
     p = np.asarray(polyline_xy, dtype=np.float64).reshape(-1, 2)
-    h, w = cost.shape
-
-    def cell_costs(pts):
-        rc = metres_to_cells(pts, cell_size)
-        r, c = rc[:, 0], rc[:, 1]
-        inside = (r >= 0) & (r < h) & (c >= 0) & (c < w)
-        v = np.full(len(pts), np.inf)
-        v[inside] = cost[r[inside], c[inside]]
-        return v
-
     if len(p) == 0:
         return 0.0
-    if not np.all(np.isfinite(cell_costs(p))):
+    if not np.all(np.isfinite(_lookup(cost, p, cell_size))):
         return math.inf
-    step = sample_frac * cell_size
-    total = 0.0
-    for a, b in zip(p[:-1], p[1:]):
-        length = float(np.hypot(*(b - a)))
-        if length == 0.0:
-            continue
-        k = max(1, math.ceil(length / step))
-        t = (np.arange(k) + 0.5) / k
-        mids = a + t[:, None] * (b - a)
-        v = cell_costs(mids)
-        if not np.all(np.isfinite(v)):
-            return math.inf
-        total += float(v.sum()) * length / k
-    return total
+    if len(p) == 1:
+        return 0.0
+    seg = _segment_costs(cost, p[:-1], p[1:], cell_size, sample_frac)
+    if not np.all(np.isfinite(seg)):
+        return math.inf
+    return float(seg.sum())
 
 
 # ------------------------------------------------- shortcut, smoothing, resampling (step 7b)
@@ -232,9 +253,10 @@ def shortcut_route(cells, cost, cell_size: float, tol: float, sample_frac: float
         return pts
     cost = np.asarray(cost)
     cmin = float(cost[np.isfinite(cost)].min())
-    edge = np.array([route_cost(cost, pts[k:k + 2], cell_size, sample_frac) for k in range(n - 1)])
+    edge = _segment_costs(cost, pts[:-1], pts[1:], cell_size, sample_frac)
     edge = np.where(np.isfinite(edge), edge, 1e18)
     cum = np.concatenate([[0.0], np.cumsum(edge)])
+    block = max(1, int(lookahead))
     keep = [0]
     i = 0
     while i < n - 1:
@@ -242,40 +264,72 @@ def shortcut_route(cells, cost, cell_size: float, tol: float, sample_frac: float
         d = np.hypot(*(pts[js] - pts[i]).T)
         limit = (1.0 + tol) * (cum[js] - cum[i])
         cand = js[cmin * d <= limit * (1.0 + 1e-9)]
+        cand = cand[cand > i + 1]
         best = i + 1
         fails = 0
-        for j in cand:
-            if j <= i + 1:
-                continue
-            c = route_cost(cost, pts[[i, j]], cell_size, sample_frac)
-            if (math.isfinite(c) and c <= (1.0 + tol) * (cum[j] - cum[i])
-                    and is_clear(cost, pts[[i, j]], cell_size, valid_sample_frac)):
-                best = int(j)
-                fails = 0
-            else:
-                fails += 1
-                if fails >= lookahead:
-                    break
+        pos = 0
+        done = False
+        while pos < len(cand) and not done:
+            blk = cand[pos:pos + block]
+            pos += len(blk)
+            a = np.broadcast_to(pts[i], (len(blk), 2))
+            b = pts[blk]
+            ok = ~_coarse_blocked(cost, a, b, cell_size, sample_frac)
+            if ok.any():
+                c = _segment_costs(cost, a[ok], b[ok], cell_size, sample_frac)
+                ok[ok] = np.isfinite(c) & (c <= (1.0 + tol) * (cum[blk[ok]] - cum[i]))
+            if ok.any():
+                ok[ok] = _segments_clear(cost, a[ok], b[ok], cell_size, valid_sample_frac)
+            for flag, j in zip(ok.tolist(), blk.tolist()):
+                if flag:
+                    best = j
+                    fails = 0
+                else:
+                    fails += 1
+                    if fails >= lookahead:
+                        done = True
+                        break
         keep.append(best)
         i = best
     return pts[keep]
+
+
+def _coarse_blocked(cost, a, b, cell_size: float, sample_frac: float, stride: int = 8) -> np.ndarray:
+    """Cheap pre-test: True where some (every ``stride``-th) piece midpoint of the segment is
+    outside the grid / non-finite, i.e. ``route_cost`` is certainly ``inf``."""
+    d = b - a
+    length = np.hypot(d[:, 0], d[:, 1])
+    k = np.maximum(1, np.ceil(length / (sample_frac * cell_size))).astype(np.int64)
+    k[length == 0.0] = 0
+    seg, loc = _pieces((k + stride - 1) // stride)
+    loc = loc * stride
+    v = _lookup(cost, a[seg] + ((loc + 0.5) / k[seg])[:, None] * d[seg], cell_size)
+    return np.bincount(seg, weights=(~np.isfinite(v)).astype(np.float64), minlength=len(a)) > 0
+
+
+def _segments_clear(cost, a, b, cell_size: float, sample_frac: float) -> np.ndarray:
+    """``is_clear`` of each two-point polyline ``a[m] -> b[m]`` (bool [m])."""
+    d = b - a
+    length = np.hypot(d[:, 0], d[:, 1])
+    k = np.maximum(1, np.ceil(length / (sample_frac * cell_size))).astype(np.int64)
+    seg, loc = _pieces(k)
+    v = _lookup(cost, a[seg] + ((loc + 1) / k[seg])[:, None] * d[seg], cell_size)
+    bad = np.bincount(seg, weights=(~np.isfinite(v)).astype(np.float64), minlength=len(a))
+    return (bad == 0) & np.isfinite(_lookup(cost, a, cell_size))
 
 
 def is_clear(cost, poly, cell_size: float, sample_frac: float) -> bool:
     """True when samples every ``sample_frac`` cells along ``poly`` (vertices included) all lie
     inside the grid in finite cells."""
     cost = np.asarray(cost)
-    h, w = cost.shape
-    chunks = [poly[:1]]
-    for a, b in zip(poly[:-1], poly[1:]):
-        k = max(1, math.ceil(float(np.hypot(*(b - a))) / (sample_frac * cell_size)))
-        t = np.arange(1, k + 1) / k
-        chunks.append(a + t[:, None] * (b - a))
-    rc = metres_to_cells(np.concatenate(chunks), cell_size)
-    r, c = rc[:, 0], rc[:, 1]
-    if np.any((r < 0) | (r >= h) | (c < 0) | (c >= w)):
-        return False
-    return bool(np.all(np.isfinite(cost[r, c])))
+    poly = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+    a, b = poly[:-1], poly[1:]
+    d = b - a
+    length = np.hypot(d[:, 0], d[:, 1])
+    k = np.maximum(1, np.ceil(length / (sample_frac * cell_size))).astype(np.int64)
+    seg, loc = _pieces(k)
+    pts = np.concatenate([poly[:1], a[seg] + ((loc + 1) / k[seg])[:, None] * d[seg]])
+    return bool(np.all(np.isfinite(_lookup(cost, pts, cell_size))))
 
 
 def smooth_route(polyline, cost, cell_size: float, smooth_cfg, sample_frac: float,
