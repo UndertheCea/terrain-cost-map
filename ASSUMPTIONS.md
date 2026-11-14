@@ -35,6 +35,16 @@ Maintained by the supervisor. Records every place where implementation.md was si
 | A13 | Keep-out sizes | `expert.keepout.size_m` is in scaled metres; rectangles are stored in tile cells |
 | A14 | Meta files | `<stage>.meta.json` holds no timestamps or absolute paths, so reruns are byte-identical |
 | A15 | Dataset stage in the runner | Indexes every site named in `dataset.split` for the round |
+| A16 | Upper CVaR | Mean of the top `ceil((1 - alpha) * n)` sorted draws; exactly the mean at alpha 0 and monotone in alpha by construction (the quantile-threshold form can break monotonicity on ties) |
+| A17 | `patches_on_paths` boundary rule | Patches are half-open; a path running exactly along a patch boundary belongs to the south/east patch; touching a corner does not count |
+| A18 | Planner frame | Planners and `route_cost` work in the frame of the grid they are given; tile callers pass the tile sub-grid and shift by the tile origin |
+| A19 | `inf` in the batch planner | scikit-image `MCP_Geometric` gets `-1` for blocked cells (negative = impassable, its documented behaviour); verified edge cost = length x mean of the two cells, identical to A* |
+| A20 | Smoothing fallback | "Fall back to the raw path" = the shortcut polyline given to `smooth_route` (its cost is within `shortcut_tol` < `cost_margin` of the raw route), strength recorded as null. Margin is measured against `route_cost` of the raw cell-centre polyline, so both sides use the same sampling |
+| A21 | Extra semantic output | `round_<n>/sem_count.npy` (scores per cell's patch) is written beside the two specified rasters; the belief preview needs it |
+| A22 | Semantics rerun rule | Skips only if config hash AND a content hash of belief records with round <= n match; records of later rounds never touch round n |
+| A23 | Writing over memory-mapped files on Windows | Arrays are written to a temp file and `os.replace`d; if Windows refuses because the old file is still mapped, equal-size bytes are written in place |
+| A24 | `fusion.presets` override | A YAML override merges presets by name onto the defaults; it cannot remove a default preset |
+| A25 | `all_presets(cfg)` | Configured presets in config order, then `shortest` (both weights 0) |
 
 ## Added config keys (not in section 6)
 
