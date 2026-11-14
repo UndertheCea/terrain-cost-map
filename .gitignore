@@ -1,0 +1,8 @@
+# pipeline outputs (implementation.md section 3: not in git)
+data/
+# generator output: large third-party binaries, re-fetchable (see README in commit message)
+sites/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
