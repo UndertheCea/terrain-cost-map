@@ -1,5 +1,6 @@
 """Tests for terrainpath.expert."""
 import heapq
+import json
 import math
 import time
 
@@ -389,3 +390,184 @@ def test_is_clear():
     assert is_clear(cost, np.array([[1.0, 1.0], [19.0, 3.0]]), CELL, 0.1)
     assert not is_clear(cost, np.array([[1.0, 1.0], [19.0, 19.0]]), CELL, 0.1)
     assert not is_clear(cost, np.array([[1.0, 1.0], [25.0, 1.0]]), CELL, 0.1)
+
+
+# --- query sampling (step 7c) ---
+
+from terrainpath.expert import (  # noqa: E402
+    balance_by_detour,
+    rasterise_keepout_tile,
+    run_queries,
+    sample_keepout,
+    sample_queries,
+    sample_tile_queries,
+)
+
+
+def _tile(size=64, row0=0, col0=0, tid="t0"):
+    return {"tile_id": tid, "row0": row0, "col0": col0, "size": size}
+
+
+def test_keepout_share_zones_sizes(make_config):
+    cfg = make_config()
+    tile = _tile()
+    rng = np.random.default_rng(0)
+    cell = cfg.grid.cell_size_m
+    lo, hi = cfg.expert.keepout.size_m
+    n, with_zone = 2000, 0
+    for _ in range(n):
+        rects = sample_keepout(tile, rng, cfg)
+        with_zone += bool(rects)
+        assert len(rects) <= cfg.expert.keepout.max_zones
+        for r0, c0, r1, c1 in rects:
+            assert 0 <= r0 < r1 <= 64 and 0 <= c0 < c1 <= 64
+            for side in (r1 - r0, c1 - c0):
+                assert max(1, round(lo / cell)) <= side <= min(64, round(hi / cell))
+    assert abs(with_zone / n - cfg.expert.keepout.query_share) < 0.05
+    cfg0 = make_config({"expert": {"keepout": {"max_zones": 0}}})
+    assert all(sample_keepout(tile, rng, cfg0) == [] for _ in range(50))
+    m = rasterise_keepout_tile([[1, 2, 3, 5]], 8)
+    assert m.sum() == 6 and m[1:3, 2:5].all()
+
+
+def _two_region_blocked(size=64):
+    b = np.zeros((size, size), bool)
+    b[:, size // 2 - 1:size // 2 + 1] = True  # vertical wall, no gap
+    return b
+
+
+def test_sample_queries_free_same_region_far(make_config):
+    from scipy import ndimage
+    cfg = make_config({"expert": {"keepout": {"query_share": 0.5}, "min_separation_frac": 0.3}})
+    tile = _tile()
+    blocked = _two_region_blocked()
+    rng = np.random.default_rng(1)
+    cands = sample_queries(tile, blocked, rng, cfg, 60)
+    assert len(cands) > 20
+    cell = cfg.grid.cell_size_m
+    min_d = cfg.expert.min_separation_frac * 64 * cell
+    for cd in cands:
+        free = ~blocked & ~rasterise_keepout_tile(cd["keepout"], 64)
+        labels, _ = ndimage.label(free, structure=np.ones((3, 3)))
+        s, g = tuple(cd["start"]), tuple(cd["goal"])
+        assert free[s] and free[g]
+        assert labels[s] == labels[g] > 0
+        assert np.hypot(s[0] - g[0], s[1] - g[1]) * cell >= min_d - 1e-9
+    # two disconnected regions: start and goal are never on different sides of the wall
+    assert all((cd["start"][1] < 32) == (cd["goal"][1] < 32) for cd in cands)
+
+
+def test_sample_queries_gives_up(make_config):
+    cfg = make_config()
+    blocked = np.ones((64, 64), bool)
+    assert sample_queries(_tile(), blocked, np.random.default_rng(0), cfg, 5) == []
+
+
+def test_balance_by_detour(make_config):
+    cfg = make_config({"expert": {"queries_per_tile": 10, "max_straight_share": 0.4}})
+    ratios = [1.0] * 30 + [1.1] * 3 + [1.3] * 3 + [2.0] * 3
+    cands = [{"detour_ratio": r} for r in ratios]
+    k1 = balance_by_detour(cands, cfg, np.random.default_rng(3))
+    k2 = balance_by_detour(cands, cfg, np.random.default_rng(3))
+    assert k1 == k2 == sorted(k1)
+    assert len(k1) <= 10
+    straight = sum(ratios[i] < cfg.expert.detour_bins[0] for i in k1)
+    assert straight <= math.floor(0.4 * len(k1))
+    assert len(k1) == 10 and straight == 4
+    others = [ratios[i] for i in k1 if ratios[i] >= 1.05]
+    assert others.count(1.1) == 2 and others.count(1.3) == 2 and others.count(2.0) == 2
+    few = [{"detour_ratio": 1.0}] * 20 + [{"detour_ratio": 1.3}] * 3
+    k = balance_by_detour(few, cfg, np.random.default_rng(0))
+    assert len(k) == 5 and sum(few[i]["detour_ratio"] < 1.05 for i in k) == 2
+    assert balance_by_detour([], cfg, np.random.default_rng(0)) == []
+
+
+def _rasters(size=64, seed=0):
+    rng = np.random.default_rng(seed)
+    geom = rng.uniform(0, 1, (size, size)).astype(np.float32)
+    blocked = np.zeros((size, size), bool)
+    blocked[20:40, 10:30] = True
+    blocked[10:14, 40:60] = True
+    return {"geom_cost": geom, "blocked_inflated": blocked}
+
+
+def test_sample_tile_queries(make_config):
+    from terrainpath.fusion import expert_cost_map, fuse_cost, preset_weights
+    cfg = make_config({"expert": {"keepout": {"query_share": 0.5}}})
+    tile = _tile(tid="a", row0=0, col0=0)
+    ras = _rasters()
+    recs = sample_tile_queries(tile, ras, cfg, "siteX")
+    assert 0 < len(recs) <= cfg.expert.queries_per_tile
+    assert recs == sample_tile_queries(tile, ras, cfg, "siteX")
+    cell = cfg.grid.cell_size_m
+    w_g = preset_weights(cfg, cfg.expert.query_preset)[0]
+    fused = fuse_cost(ras["geom_cost"], np.zeros((64, 64), np.float32), w_g, 0.0)
+    for k, r in enumerate(recs):
+        assert r["query_id"] == f"a_q{k:03d}" and r["site"] == "siteX"
+        json.dumps(r)
+        cost = expert_cost_map(fused, ras["blocked_inflated"], rasterise_keepout_tile(r["keepout"], 64))
+        assert min_cost_paths_from(cost, r["start_tile_cell"], [r["goal_tile_cell"]], cell)[0] is not None
+        assert r["start_cell"] == r["start_tile_cell"] and r["goal_cell"] == r["goal_tile_cell"]
+        np.testing.assert_allclose(r["start_xy"], cells_to_metres([r["start_cell"]], cell)[0])
+        assert r["geom_detour_ratio"] >= 1.0 - 1e-9 and isinstance(r["detour_bin"], int)
+    cfg2 = make_config({"seed": 7, "expert": {"keepout": {"query_share": 0.5}}})
+    assert sample_tile_queries(tile, ras, cfg2, "siteX") != recs
+    # the tile offset is applied to site cells
+    big = {"geom_cost": np.pad(ras["geom_cost"], ((10, 0), (20, 0))),
+           "blocked_inflated": np.pad(ras["blocked_inflated"], ((10, 0), (20, 0)))}
+    off = sample_tile_queries(_tile(tid="a", row0=10, col0=20), big, cfg, "siteX")
+    assert off[0]["start_cell"] == [recs[0]["start_cell"][0] + 10, recs[0]["start_cell"][1] + 20]
+
+
+def _prepare(site, cfg, tmp_path, name):
+    from terrainpath.align import run_align
+    from terrainpath.geometry import run_geometry
+    folder = tmp_path / name
+    sg, tiles = run_align(site.path, folder, cfg)
+    run_geometry(folder, cfg)
+    return folder, sg, tiles
+
+
+def test_run_queries_end_to_end(flat_site, make_config, tmp_path):
+    cfg = make_config()
+    folder, sg, tiles = _prepare(flat_site, cfg, tmp_path, "d1")
+    assert len(tiles) >= 1
+    recs = run_queries(folder, sg, tiles, cfg)
+    assert recs
+    q, m = folder / "queries.jsonl", folder / "queries.meta.json"
+    assert q.is_file() and m.is_file()
+    meta = json.loads(m.read_text())
+    assert meta["stage"] == "queries" and meta["n_queries"] == len(recs)
+    assert sum(meta["queries_per_tile"].values()) == len(recs)
+    assert [json.loads(line) for line in q.read_text().splitlines()] == recs
+    mtime = q.stat().st_mtime_ns
+    again = run_queries(folder, sg, tiles, cfg)
+    assert again == recs and q.stat().st_mtime_ns == mtime
+    folder2, sg2, tiles2 = _prepare(flat_site, cfg, tmp_path, "d2")
+    run_queries(folder2, sg2, tiles2, cfg)
+    assert (folder2 / "queries.jsonl").read_bytes() == q.read_bytes()
+    assert (folder2 / "queries.meta.json").read_bytes() == m.read_bytes()
+    cfg3 = make_config({"seed": 99})
+    folder3, sg3, tiles3 = _prepare(flat_site, cfg3, tmp_path, "d3")
+    run_queries(folder3, sg3, tiles3, cfg3)
+    assert (folder3 / "queries.jsonl").read_bytes() != q.read_bytes()
+
+
+def test_run_queries_wall_site(wall_site, make_config, tmp_path):
+    cfg = make_config()
+    folder, sg, tiles = _prepare(wall_site, cfg, tmp_path, "w")
+    recs = run_queries(folder, sg, tiles, cfg)
+    infl = np.load(folder / "blocked_inflated.npy")
+    for r in recs:
+        assert not infl[tuple(r["start_cell"])] and not infl[tuple(r["goal_cell"])]
+
+
+def test_sample_tile_queries_timing_512(make_config):
+    cfg = make_config({"tiles": {"size_cells": 512, "stride_cells": 256}, "expert": {"queries_per_tile": 40}})
+    rng = np.random.default_rng(2)
+    ras = {"geom_cost": rng.uniform(0, 1, (512, 512)).astype(np.float32),
+           "blocked_inflated": rng.random((512, 512)) < 0.05}
+    t0 = time.perf_counter()
+    recs = sample_tile_queries(_tile(512), ras, cfg, "timing")
+    print(f"sample_tile_queries 512x512: {time.perf_counter() - t0:.1f} s, {len(recs)} queries")
+    assert recs
