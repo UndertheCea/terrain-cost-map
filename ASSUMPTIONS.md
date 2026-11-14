@@ -1,0 +1,57 @@
+# Assumptions, added config keys and spec notes
+
+Maintained by the supervisor. Records every place where implementation.md was silent or ambiguous and the choice made. Subagents read this; they do not edit it, they report new assumptions back.
+
+## Environment
+
+- Python 3.11.18 via uv 0.13.8. Run everything as `uv run ...` from the repo root (if `uv` is not found, prepend `$HOME/.local/bin` to PATH).
+- No build backend: the package `terrainpath/` is imported from the repo root. pytest has `pythonpath = ["."]`. The runner is `uv run python -m terrainpath.run_pipeline`.
+- `sites/` and `data/` are git-ignored. `sites/Joshimath` is the generator's sample at commit dedcccc04855f93123c0fa350265b3efb0dc51bd; its files are read-only.
+
+## Facts checked on the Joshimath sample
+
+- `height_map.png`: mode `I;16`, 2049 x 2049, values 11..65491. `aerial.png`: RGB, 7474 x 7474. World file `<size>15396.6 11365.07 3325.2</size>`. `model.config` exists but there is no `model.sdf`.
+- Aerial metres per pixel = 15396.6 / 7474 = 2.060. Gray (128,128,128) padding fills the bottom ~1957 rows.
+- Joshimath is steep: median slope 34.6 deg; only 7 % of the site is under 15.8 deg and 13 % under 20 deg. Most of the full site would be blocked for the kart.
+- Dev crop chosen by scanning all fully valid 1280 m windows for the largest share under 15.8 deg: `[8800, 9800, 10080, 11080]` (62 % under 15.8 deg, mean 14.3 deg, 330 m relief). At 1/4 scale: 320 m, 1600 x 1600 cells, 25 tiles.
+- Full site at scale 0.25 and 0.2 m cells is ~19245 x 14206 cells, above `grid.max_cells_per_side` (8192). `dev_joshimath.yaml` therefore sets `site.crop_m`.
+
+## Interpretations (spec silent or ambiguous)
+
+| # | Topic | Choice |
+| --- | --- | --- |
+| A1 | Height scaling | metres = pixel / (2^bitdepth - 1) x height range (the "maximum value" in section 5 is the bit-depth maximum, not the image's own max) |
+| A2 | Height map geometry | Pixel (r, c) is the mesh corner at ground point X = c * EW/(side-1), Y = r * NS/(side-1). Cubic spline (order 3), edges clamped ("nearest") |
+| A3 | Aerial geometry | Pixel (r, c) covers [c*m, (c+1)*m) x [r*m, (r+1)*m) with m = max(EW, NS)/side; its centre is at ((c+0.5)m, (r+0.5)m) |
+| A4 | Validity mask | Exact-gray pixels form connected regions (8-connectivity); regions of at least `validity.min_gray_region_px` aerial pixels are invalid; pixels beyond the real extent (padding) are always invalid. A grid cell is invalid if any invalid aerial pixel touches its footprint (enlarging: the pixel under the cell centre) |
+| A5 | Crop units | `site.crop_m` is `[x0, y0, x1, y1]` in unscaled metres from the north-west corner, x east, y south (same frame as section 4, before scaling) |
+| A6 | Bootstrap prior | Dirichlet weights with concentration 1 per real score and `belief.prior_weight` for one prior pseudo-score of value `belief.prior_score`. Handles fractional prior weight. A patch with no scores costs exactly the prior with spread 0 |
+| A7 | Per-patch randomness | Bootstrap generator = `rng_for(seed, site, f"patch_{pr}_{pc}", "belief")`, so adding scores to one patch never changes another patch's cost |
+| A8 | Uncertainty grid | Standard deviation of the bootstrap draws. Unscored patches therefore have uncertainty 0; the count grid tells them apart |
+| A9 | Soft edge | Gaussian blur of the painted patch-cost grid with sigma = `belief.soft_edge_cells` (0 = off) |
+| A10 | Tolerances | `expert.smooth.shortcut_tol` and `expert.smooth.cost_margin` are relative (0.02 = 2 % more cost) |
+| A11 | Near-straight route | detour ratio below the first edge of `expert.detour_bins` |
+| A12 | Smoothing strength | Smoothing-spline factor in m^2 per point (scipy `splprep` with `s = strength * n_points`), ends pinned exactly to start and goal |
+| A13 | Keep-out sizes | `expert.keepout.size_m` is in scaled metres; rectangles are stored in tile cells |
+| A14 | Meta files | `<stage>.meta.json` holds no timestamps or absolute paths, so reruns are byte-identical |
+| A15 | Dataset stage in the runner | Indexes every site named in `dataset.split` for the round |
+
+## Added config keys (not in section 6)
+
+| Key | Default | Why |
+| --- | --- | --- |
+| `paths.sites_dir`, `paths.data_dir` | `sites`, `data` | Where the runner reads and writes |
+| `site.max_image_pixels` | 400000000 | Pillow's size guard, raised deliberately (section 5) |
+| `site.gray_value` | 128 | Padding / outside-polygon colour |
+| `validity.min_gray_region_px` | 64 | A4: smallest gray region treated as invalid |
+| `align.chunk_rows` | 512 | Rows resampled per chunk, to bound memory; does not change results |
+| `expert.route_sample_frac` | 0.25 | `route_cost` / `is_valid` sample step, as a fraction of a cell |
+| `expert.planner` | `batch` | Which planner `plan_tile` uses: `batch` (scikit-image) or `astar` |
+| `expert.smooth.strengths` | [1.0, 0.25, 0.1, 0.04, 0.01] | The guide only says "a decreasing list"; A12 units |
+| `viz.*` | see default.yaml | Hillshade angles, preview size, preset shown in cost previews, blind-check sample size |
+
+## Spec notes (possible problems in implementation.md)
+
+- N0. Height map: section 5 says "pixel value 0 is the lowest point and the maximum value is the highest", but Joshimath's values run 11..65491, not 0..65535. A1 (divide by 2^bitdepth - 1) keeps heights as Gazebo reads them; heights are then "above the site's lowest point" only approximately (offset of 11/65535 x 3325 m = 0.56 m, irrelevant for slope).
+
+- N1. `kart.max_step_m` 0.08 vs `kart.max_slope_deg` 20 at 0.2 m cells: the diagonal neighbour is 0.283 m away, so a smooth 15.8 degree slope already gives a 0.08 m step. The step limit, not the slope limit, sets the effective maximum slope (~15.8 deg diagonally, ~21.8 deg along an axis).

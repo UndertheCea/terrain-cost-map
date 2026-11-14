@@ -1,0 +1,76 @@
+# Default configuration; mirrors the dataclass defaults in terrainpath/config.py.
+seed: 0                         # global seed
+paths:
+  sites_dir: sites              # generator folders (read-only)
+  data_dir: data                # all outputs
+site:
+  crop_m: null                  # [x0, y0, x1, y1] unscaled metres from NW corner, or null
+  max_image_pixels: 400000000   # Pillow size guard
+  gray_value: 128               # padding / outside-polygon colour
+scale:
+  xy: 0.25                      # horizontal scale factor
+  z: 0.25                       # vertical scale factor
+grid:
+  cell_size_m: 0.2              # scaled metres per cell
+  max_cells_per_side: 8192      # refuse larger grids
+  height_smooth_sigma_cells: 0  # Gaussian smoothing of heights (0 = off)
+validity:
+  min_gray_region_px: 64        # smallest gray region treated as invalid
+align:
+  chunk_rows: 512               # rows resampled per chunk
+kart:
+  width_m: 0.4                  # provisional
+  length_m: 0.7                 # provisional
+  max_slope_deg: 20             # provisional
+  max_step_m: 0.08              # provisional
+  inflate_radius_m: 0.4         # provisional
+geometry:
+  slope_power: 2                # provisional
+semantics:
+  provider: belief              # belief | zero | file
+  file_path: null               # required when provider is file
+belief:
+  patch_cells: 16               # provisional
+  prior_score: 0.5              # provisional
+  prior_weight: 1               # provisional
+  n_resamples: 3000             # provisional
+  alpha: 0.1                    # provisional
+  soft_edge_cells: 0            # provisional
+fusion:
+  presets:                      # name: [w_g, w_s]; 'shortest' is reserved; provisional
+    cautious: [10, 10]
+    balanced: [4, 4]
+    direct: [1, 1]
+tiles:
+  size_cells: 512               # tile side in cells
+  stride_cells: 256             # tile step in cells
+expert:
+  queries_per_tile: 40          # provisional
+  candidate_factor: 2           # provisional
+  min_separation_frac: 0.4      # provisional
+  max_straight_share: 0.4       # provisional
+  detour_bins: [1.05, 1.2, 1.5] # strictly increasing, >= 1; provisional
+  keepout:
+    query_share: 0.3            # provisional
+    max_zones: 3                # provisional
+    size_m: [2, 10]             # scaled metres; provisional
+  smooth:
+    shortcut_tol: 0.02          # relative; provisional
+    cost_margin: 0.05           # relative; provisional
+    strengths: [1.0, 0.25, 0.1, 0.04, 0.01]  # decreasing; provisional
+  dedupe_dist_m: 0.5            # provisional
+  route_sample_frac: 0.25       # sample step as fraction of a cell
+  planner: batch                # batch | astar
+dataset:
+  n_waypoints: 64               # resampled route length
+  height_norm_m: 5.0            # height normalisation; provisional
+  split:
+    train: []
+    val: []
+    test: []
+viz:
+  hillshade_azimuth_deg: 315
+  hillshade_altitude_deg: 45
+  preview_max_side_px: 2048
+  cost_preview_preset: balanced # preset name or shortest
+  blind_check_n: 20

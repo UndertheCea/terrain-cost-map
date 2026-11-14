@@ -1,0 +1,9 @@
+# Dev overrides for the Joshimath sample.
+# Crop: the fully valid 1280 m x 1280 m window (unscaled metres, x east, y south,
+# from the north-west corner) with the largest share of ground under 15.8 deg.
+# At scale 0.25 and 0.2 m cells it is 1600 x 1600 cells and 25 tiles.
+site:
+  crop_m: [8800.0, 9800.0, 10080.0, 11080.0]
+dataset:
+  split:
+    train: [Joshimath]
