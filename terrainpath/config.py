@@ -127,6 +127,7 @@ class SmoothCfg:
     shortcut_tol: float = 0.02
     cost_margin: float = 0.05
     strengths: tuple[float, ...] = (1.0, 0.25, 0.1, 0.04, 0.01)
+    shortcut_lookahead: int = 40
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,7 @@ class ExpertCfg:
     smooth: SmoothCfg = field(default_factory=SmoothCfg)
     dedupe_dist_m: float = 0.5
     route_sample_frac: float = 0.25
+    valid_sample_frac: float = 0.1
     planner: str = "batch"
 
 
@@ -339,6 +341,10 @@ def _build_expert(d: dict) -> ExpertCfg:
     st = _nums(p + "smooth.strengths", sm["strengths"])
     _require(len(st) > 0 and st[-1] >= 0 and all(a > b for a, b in zip(st, st[1:])),
              p + "smooth.strengths", "must be non-empty, strictly decreasing, all >= 0")
+    la = _int(p + "smooth.shortcut_lookahead", sm["shortcut_lookahead"])
+    _require(la >= 1, p + "smooth.shortcut_lookahead", "must be >= 1")
+    vsf = _num(p + "valid_sample_frac", d["valid_sample_frac"])
+    _require(0 < vsf <= 1, p + "valid_sample_frac", "must be in (0, 1]")
     q = _int(p + "queries_per_tile", d["queries_per_tile"])
     _require(q >= 1, p + "queries_per_tile", "must be >= 1")
     cf = _num(p + "candidate_factor", d["candidate_factor"])
@@ -354,7 +360,7 @@ def _build_expert(d: dict) -> ExpertCfg:
     pl = _str(p + "planner", d["planner"])
     _require(pl in ("batch", "astar"), p + "planner", "must be 'batch' or 'astar'")
     return ExpertCfg(q, cf, msf, mss, bins, KeepoutCfg(qs, mz, size),
-                     SmoothCfg(tol, marg, st), dd, rsf, pl)
+                     SmoothCfg(tol, marg, st, la), dd, rsf, vsf, pl)
 
 
 def _build_dataset(d: dict) -> DatasetCfg:

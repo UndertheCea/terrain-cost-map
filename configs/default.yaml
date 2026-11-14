@@ -58,8 +58,10 @@ expert:
     shortcut_tol: 0.02          # relative; provisional
     cost_margin: 0.05           # relative; provisional
     strengths: [1.0, 0.25, 0.1, 0.04, 0.01]  # decreasing; provisional
+    shortcut_lookahead: 40      # shortcut scan stops after this many consecutive failed candidates; provisional
   dedupe_dist_m: 0.5            # provisional
-  route_sample_frac: 0.25       # sample step as fraction of a cell
+  route_sample_frac: 0.25       # route_cost sample step as fraction of a cell
+  valid_sample_frac: 0.1        # blocked-cell clearance check sample step, fraction of a cell
   planner: batch                # batch | astar
 dataset:
   n_waypoints: 64               # resampled route length

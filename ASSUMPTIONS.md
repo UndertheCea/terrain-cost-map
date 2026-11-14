@@ -56,6 +56,8 @@ Maintained by the supervisor. Records every place where implementation.md was si
 | `validity.min_gray_region_px` | 64 | A4: smallest gray region treated as invalid |
 | `align.chunk_rows` | 512 | Rows resampled per chunk, to bound memory; does not change results |
 | `expert.route_sample_frac` | 0.25 | `route_cost` / `is_valid` sample step, as a fraction of a cell |
+| `expert.smooth.shortcut_lookahead` | 40 | Shortcutting scans candidate end points upward and stops after this many consecutive failures; the exact scan took 6.4 s on a 646-cell path, this takes 0.55 s. Provisional |
+| `expert.valid_sample_frac` | 0.1 | Dense clearance check (no point of a path in a blocked cell), as a fraction of a cell. `route_cost`'s 0.25-cell sampling can clip a blocked corner unseen; a test caught exactly that |
 | `expert.planner` | `batch` | Which planner `plan_tile` uses: `batch` (scikit-image) or `astar` |
 | `expert.smooth.strengths` | [1.0, 0.25, 0.1, 0.04, 0.01] | The guide only says "a decreasing list"; A12 units |
 | `viz.*` | see default.yaml | Hillshade angles, preview size, preset shown in cost previews, blind-check sample size |

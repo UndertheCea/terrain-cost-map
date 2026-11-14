@@ -8,6 +8,12 @@ import pytest
 
 from terrainpath.expert import (
     cells_to_metres,
+    detour_ratio,
+    from_tile_frame,
+    resample_route,
+    shortcut_route,
+    smooth_route,
+    to_tile_frame,
     metres_to_cells,
     min_cost_paths_from,
     path_length,
@@ -214,3 +220,172 @@ def test_astar_timing_512():
     dt = time.perf_counter() - t0
     print(f"weighted_astar 512x512 corner-to-corner: {dt:.2f} s")
     assert res is not None and dt < 30
+
+
+# --- shortcut, smoothing, resampling (step 7b) ---
+
+from types import SimpleNamespace  # noqa: E402
+
+SMOOTH = SimpleNamespace(shortcut_tol=0.02, cost_margin=0.05, strengths=(1.0, 0.25, 0.1, 0.04, 0.01))
+SF = 0.25
+VSF = 0.1  # expert.valid_sample_frac
+LOOK = 40  # expert.smooth.shortcut_lookahead
+
+
+def test_shortcut_uniform_staircase():
+    cost = np.full((60, 60), 3.0, dtype=np.float32)
+    cells, _ = weighted_astar(cost, (2, 3), (50, 40), CELL)
+    raw = route_cost(cost, _poly(cells), CELL, SF)
+    sc = shortcut_route(cells, cost, CELL, 0.02, SF, VSF, LOOK)
+    assert len(sc) <= 4 and len(sc) < len(cells)
+    assert route_cost(cost, sc, CELL, SF) <= 1.02 * raw
+    np.testing.assert_array_equal(sc[0], _poly(cells)[0])
+    np.testing.assert_array_equal(sc[-1], _poly(cells)[-1])
+
+
+def test_shortcut_respects_walls():
+    cost = np.full((30, 30), 2.0, dtype=np.float32)
+    cost[:, 15] = np.inf
+    cost[20, 15] = 2.0  # gap
+    cells, _ = weighted_astar(cost, (5, 3), (5, 26), CELL)
+    sc = shortcut_route(cells, cost, CELL, 0.02, SF, VSF, LOOK)
+    assert math.isfinite(route_cost(cost, sc, CELL, SF))
+    assert len(sc) >= 3
+    dense = np.concatenate([np.linspace(a, b, 200) for a, b in zip(sc[:-1], sc[1:])])
+    rc = metres_to_cells(dense, CELL)
+    assert np.all(np.isfinite(cost[rc[:, 0], rc[:, 1]]))
+    assert np.any((rc[:, 1] == 15) & (rc[:, 0] == 20))
+
+
+def _check_dense(cost, poly):
+    seg = []
+    for a, b in zip(poly[:-1], poly[1:]):
+        k = max(1, math.ceil(np.hypot(*(b - a)) / (0.1 * CELL)))
+        seg.append(a + (np.arange(k + 1) / k)[:, None] * (b - a))
+    rc = metres_to_cells(np.concatenate(seg), CELL)
+    assert np.all((rc[:, 0] >= 0) & (rc[:, 0] < cost.shape[0]) & (rc[:, 1] >= 0) & (rc[:, 1] < cost.shape[1]))
+    assert np.all(np.isfinite(cost[rc[:, 0], rc[:, 1]]))
+
+
+def test_smoothing_margin_and_validity_random():
+    n_applied = 0
+    for seed in range(4):
+        rng = np.random.default_rng(100 + seed)
+        cost = _random_grid(rng, (60, 70), p_inf=0.12)
+        for _ in range(8):
+            s = (int(rng.integers(0, 60)), int(rng.integers(0, 70)))
+            g = (int(rng.integers(0, 60)), int(rng.integers(0, 70)))
+            res = weighted_astar(cost, s, g, CELL)
+            if res is None or len(res[0]) < 3:
+                continue
+            cells = res[0]
+            rawpoly = _poly(cells)
+            raw = route_cost(cost, rawpoly, CELL, SF)
+            sc = shortcut_route(cells, cost, CELL, SMOOTH.shortcut_tol, SF, VSF, LOOK)
+            out, strength = smooth_route(sc, cost, CELL, SMOOTH, SF, VSF, raw)
+            c = route_cost(cost, out, CELL, SF)
+            assert math.isfinite(c)
+            if strength is not None:
+                assert c <= (1 + SMOOTH.cost_margin) * raw
+                n_applied += 1
+            _check_dense(cost, out)
+            np.testing.assert_array_equal(out[0], rawpoly[0])
+            np.testing.assert_array_equal(out[-1], rawpoly[-1])
+    assert n_applied > 0
+
+
+def test_smoothing_applied_on_open_ground():
+    cost = np.full((60, 60), 3.0, dtype=np.float32)
+    cells, _ = weighted_astar(cost, (2, 3), (50, 40), CELL)
+    poly = _poly(cells)
+    raw = route_cost(cost, poly, CELL, SF)
+    out, strength = smooth_route(poly, cost, CELL, SMOOTH, SF, VSF, raw)
+    assert strength is not None
+    assert route_cost(cost, out, CELL, SF) <= 1.05 * raw
+    # degenerate inputs do not crash
+    two = np.array([[3.0, 3.0], [30.0, 40.0]])
+    o2, _ = smooth_route(two, cost, CELL, SMOOTH, SF, VSF, route_cost(cost, two, CELL, SF))
+    np.testing.assert_array_equal(o2, two)
+    rep = np.array([[3.0, 3.0], [3.0, 3.0], [30.0, 3.0], [30.0, 3.0]])
+    smooth_route(rep, cost, CELL, SMOOTH, SF, VSF, route_cost(cost, rep, CELL, SF))
+    line = np.array([[3.0, 3.0], [20.0, 3.0], [40.0, 3.0]])
+    o3, _ = smooth_route(line, cost, CELL, SMOOTH, SF, VSF, route_cost(cost, line, CELL, SF))
+    assert np.allclose(o3[:, 1], 3.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [2, 3, 64])
+def test_resample(n):
+    line = np.array([[1.0, 2.0], [41.0, 32.0]])
+    r = resample_route(line, n)
+    assert r.shape == (n, 2)
+    np.testing.assert_array_equal(r[0], line[0])
+    np.testing.assert_array_equal(r[-1], line[-1])
+    d = np.hypot(*np.diff(r, axis=0).T)
+    assert np.allclose(d, d.mean(), rtol=1e-6)
+    # curved polyline: arc-length positions along the input are equally spaced
+    t = np.linspace(0, math.pi, 50)
+    curve = np.stack([20 * np.cos(t), 20 * np.sin(t)], axis=1)
+    r = resample_route(curve, n)
+    np.testing.assert_array_equal(r[0], curve[0])
+    np.testing.assert_array_equal(r[-1], curve[-1])
+    seg = np.hypot(*np.diff(curve, axis=0).T)
+    s_in = np.concatenate([[0], np.cumsum(seg)])
+    pos = []
+    for q in r:
+        best = (math.inf, 0.0)
+        for k in range(len(curve) - 1):
+            a, b = curve[k], curve[k + 1]
+            tt = np.clip(np.dot(q - a, b - a) / np.dot(b - a, b - a), 0, 1)
+            dist = np.hypot(*(a + tt * (b - a) - q))
+            if dist < best[0]:
+                best = (dist, s_in[k] + tt * seg[k])
+        assert best[0] < 1e-9
+        pos.append(best[1])
+    assert np.allclose(np.diff(pos), s_in[-1] / (n - 1), rtol=1e-6)
+    z = resample_route(np.array([[5.0, 6.0], [5.0, 6.0]]), n)
+    assert z.shape == (n, 2) and np.all(z == [5.0, 6.0])
+
+
+def test_detour_ratio():
+    assert detour_ratio(np.array([[0.0, 0], [3, 4], [6, 8]]), (0, 0), (6, 8)) == pytest.approx(1.0)
+    L = np.array([[0.0, 0], [10, 0], [10, 10]])
+    assert detour_ratio(L, (0, 0), (10, 10)) == pytest.approx(20 / math.hypot(10, 10))
+    assert detour_ratio(np.array([[1.0, 1.0]]), (1, 1), (1, 1)) == 1.0
+    assert detour_ratio(np.array([[1.0, 1.0], [2, 1], [1, 1]]), (1, 1), (1, 1)) == math.inf
+
+
+def test_tile_frame():
+    size, cell = 64, 1.5
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(0, size * cell, (20, 2))
+    np.testing.assert_allclose(from_tile_frame(to_tile_frame(xy, size, cell), size, cell), xy, atol=1e-9)
+    corners = np.array([[0.0, 0.0], [size * cell, size * cell]])
+    np.testing.assert_allclose(to_tile_frame(corners, size, cell), [[-1, -1], [1, 1]], atol=1 / size)
+    centres = cells_to_metres([[0, 0], [size - 1, size - 1]], cell)
+    assert np.all(np.abs(to_tile_frame(centres, size, cell)) < 1)
+
+
+def test_shortcut_smooth_timing_512():
+    rng = np.random.default_rng(5)
+    cost = rng.uniform(1, 4, (512, 512)).astype(np.float32)
+    cost[rng.random((512, 512)) < 0.05] = np.inf
+    cost[0, 0] = cost[511, 511] = 2.0
+    cells, _ = weighted_astar(cost, (0, 0), (511, 511), 1.0)
+    raw = route_cost(cost, cells_to_metres(cells, 1.0), 1.0, SF)
+    t0 = time.perf_counter()
+    sc = shortcut_route(cells, cost, 1.0, SMOOTH.shortcut_tol, SF, VSF, LOOK)
+    t1 = time.perf_counter()
+    out, strength = smooth_route(sc, cost, 1.0, SMOOTH, SF, VSF, raw)
+    t2 = time.perf_counter()
+    print(f"path {len(cells)} cells -> shortcut {len(sc)} pts {t1 - t0:.2f} s; smooth {t2 - t1:.2f} s (strength {strength})")
+    assert t2 - t0 < 10
+    assert math.isfinite(route_cost(cost, out, 1.0, SF))
+
+
+def test_is_clear():
+    from terrainpath.expert import is_clear
+    cost = np.full((10, 10), 2.0, dtype=np.float32)
+    cost[5, 5] = np.inf  # x in [10, 12), y in [10, 12)
+    assert is_clear(cost, np.array([[1.0, 1.0], [19.0, 3.0]]), CELL, 0.1)
+    assert not is_clear(cost, np.array([[1.0, 1.0], [19.0, 19.0]]), CELL, 0.1)
+    assert not is_clear(cost, np.array([[1.0, 1.0], [25.0, 1.0]]), CELL, 0.1)

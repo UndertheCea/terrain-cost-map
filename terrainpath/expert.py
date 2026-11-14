@@ -5,6 +5,8 @@ Sections
 1. Frame helpers: ``cells_to_metres``, ``metres_to_cells``.
 2. Planners and route cost (step 7a): ``weighted_astar``, ``min_cost_paths_from``,
    ``route_cost``, ``path_length``.
+3. Shortcut, smoothing, resampling (step 7b): ``shortcut_route``, ``smooth_route``,
+   ``resample_route``, ``detour_ratio``, ``to_tile_frame``, ``from_tile_frame``.
 
 Frame rule: functions that take a cost grid work in that grid's own frame, i.e. cell
 ``(r, c)`` has its centre at ``((c + 0.5) * cell, (r + 0.5) * cell)`` metres (x east
@@ -193,3 +195,162 @@ def route_cost(cost, polyline_xy, cell_size: float, sample_frac: float) -> float
             return math.inf
         total += float(v.sum()) * length / k
     return total
+
+
+# ------------------------------------------------- shortcut, smoothing, resampling (step 7b)
+
+
+# Spline evaluation spacing is the brief's "at most half a cell", not a tunable; the safety
+# factor oversamples because chord-length parametrisation is not exactly arc-length uniform.
+_EVAL_SPACING_CELLS = 0.5
+_EVAL_SAFETY = 1.25
+
+
+def shortcut_route(cells, cost, cell_size: float, tol: float, sample_frac: float,
+                   valid_sample_frac: float, lookahead: int) -> np.ndarray:
+    """Greedy line-of-sight shortcut of a cell path; returns float64 ``[m, 2]`` metres.
+
+    From anchor ``i`` take the farthest ``j`` whose straight segment has finite
+    ``route_cost <= (1 + tol) x`` (cost of the original polyline stretch i..j). Stretch costs
+    come from a cumulative sum. Speed: candidates with ``cmin * straight_length >
+    (1 + tol) * stretch`` cannot pass (cmin = smallest finite cost) and are dropped by one
+    vectorised test; the surviving candidates are scanned upward from ``i + 1`` and the scan
+    stops after ``lookahead`` consecutive failures (the farthest success so far wins). The
+    caller passes ``cfg.expert.smooth.shortcut_lookahead``. A segment must also pass
+    ``is_clear`` at ``valid_sample_frac`` (``cfg.expert.valid_sample_frac``) so no blocked
+    cell is touched.
+    Ends are exactly the first and last cell centres.
+    """
+    pts = cells_to_metres(cells, cell_size)
+    n = len(pts)
+    if n <= 2:
+        return pts
+    cost = np.asarray(cost)
+    cmin = float(cost[np.isfinite(cost)].min())
+    edge = np.array([route_cost(cost, pts[k:k + 2], cell_size, sample_frac) for k in range(n - 1)])
+    edge = np.where(np.isfinite(edge), edge, 1e18)
+    cum = np.concatenate([[0.0], np.cumsum(edge)])
+    keep = [0]
+    i = 0
+    while i < n - 1:
+        js = np.arange(i + 1, n)
+        d = np.hypot(*(pts[js] - pts[i]).T)
+        limit = (1.0 + tol) * (cum[js] - cum[i])
+        cand = js[cmin * d <= limit * (1.0 + 1e-9)]
+        best = i + 1
+        fails = 0
+        for j in cand:
+            if j <= i + 1:
+                continue
+            c = route_cost(cost, pts[[i, j]], cell_size, sample_frac)
+            if (math.isfinite(c) and c <= (1.0 + tol) * (cum[j] - cum[i])
+                    and is_clear(cost, pts[[i, j]], cell_size, valid_sample_frac)):
+                best = int(j)
+                fails = 0
+            else:
+                fails += 1
+                if fails >= lookahead:
+                    break
+        keep.append(best)
+        i = best
+    return pts[keep]
+
+
+def is_clear(cost, poly, cell_size: float, sample_frac: float) -> bool:
+    """True when samples every ``sample_frac`` cells along ``poly`` (vertices included) all lie
+    inside the grid in finite cells."""
+    cost = np.asarray(cost)
+    h, w = cost.shape
+    chunks = [poly[:1]]
+    for a, b in zip(poly[:-1], poly[1:]):
+        k = max(1, math.ceil(float(np.hypot(*(b - a))) / (sample_frac * cell_size)))
+        t = np.arange(1, k + 1) / k
+        chunks.append(a + t[:, None] * (b - a))
+    rc = metres_to_cells(np.concatenate(chunks), cell_size)
+    r, c = rc[:, 0], rc[:, 1]
+    if np.any((r < 0) | (r >= h) | (c < 0) | (c >= w)):
+        return False
+    return bool(np.all(np.isfinite(cost[r, c])))
+
+
+def smooth_route(polyline, cost, cell_size: float, smooth_cfg, sample_frac: float,
+                 valid_sample_frac: float, raw_cost: float):
+    """Smoothing-spline fit with pinned ends. Returns ``(polyline [m, 2], strength | None)``.
+
+    Strengths are tried strongest first (``s = strength * n_points``, A12) on the input
+    densified to at most one cell per segment. A candidate (evaluated at <= half-cell
+    spacing, ends pinned exactly) is accepted when its ``route_cost`` is finite and
+    ``<= (1 + cost_margin) * raw_cost`` and ``is_clear`` at ``valid_sample_frac`` holds.
+    Otherwise the input polyline is returned with strength ``None``. An input with at most
+    two distinct points is already straight: it is returned unchanged (strength = the
+    strongest one if it passes the same checks, else ``None``).
+    """
+    from scipy.interpolate import splev, splprep
+
+    poly = np.asarray(polyline, dtype=np.float64).reshape(-1, 2)
+    limit = (1.0 + smooth_cfg.cost_margin) * raw_cost
+
+    def ok(cand):
+        c = route_cost(cost, cand, cell_size, sample_frac)
+        return math.isfinite(c) and c <= limit and is_clear(cost, cand, cell_size, valid_sample_frac)
+
+    keep = np.ones(len(poly), dtype=bool)
+    keep[1:] = np.any(np.diff(poly, axis=0) != 0, axis=1)
+    uniq = poly[keep]
+    if len(uniq) <= 2:
+        return poly, (smooth_cfg.strengths[0] if ok(poly) else None)
+    dense = [uniq[:1]]
+    for a, b in zip(uniq[:-1], uniq[1:]):
+        k = max(1, math.ceil(float(np.hypot(*(b - a))) / cell_size))
+        dense.append(a + (np.arange(1, k + 1) / k)[:, None] * (b - a))
+    dense = np.concatenate(dense)
+    m = len(dense)
+    length = path_length(uniq)
+    npts = int(math.ceil(_EVAL_SAFETY * length / (_EVAL_SPACING_CELLS * cell_size))) + 2
+    u_eval = np.linspace(0.0, 1.0, npts)
+    for strength in smooth_cfg.strengths:
+        try:
+            tck, _ = splprep([dense[:, 0], dense[:, 1]], k=min(3, m - 1), s=float(strength) * m)
+            x, y = splev(u_eval, tck)
+        except Exception:
+            continue
+        cand = np.stack([x, y], axis=1)
+        cand[0], cand[-1] = poly[0], poly[-1]
+        if np.all(np.isfinite(cand)) and ok(cand):
+            return cand, float(strength)
+    return poly, None
+
+
+def resample_route(polyline, n: int) -> np.ndarray:
+    """``n`` points evenly spaced along arc length; ends are exactly the polyline's ends."""
+    p = np.asarray(polyline, dtype=np.float64).reshape(-1, 2)
+    seg = np.hypot(*np.diff(p, axis=0).T) if len(p) > 1 else np.zeros(0)
+    total = float(seg.sum())
+    if total == 0.0:
+        return np.repeat(p[:1], n, axis=0)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    t = np.linspace(0.0, total, n)
+    out = np.stack([np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])], axis=1)
+    out[0], out[-1] = p[0], p[-1]
+    return out
+
+
+def detour_ratio(polyline, start_xy, goal_xy) -> float:
+    """Path length / straight distance start->goal (1.0 if both 0, ``inf`` if only straight is 0)."""
+    length = path_length(polyline)
+    straight = float(np.hypot(*(np.asarray(goal_xy, dtype=np.float64) - np.asarray(start_xy, dtype=np.float64))))
+    if straight == 0.0:
+        return 1.0 if length == 0.0 else math.inf
+    return length / straight
+
+
+def to_tile_frame(xy, tile_size_cells: int, cell_size: float) -> np.ndarray:
+    """Tile metres (0..size*cell) -> ``(u, v)`` in [-1, 1]."""
+    a = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    return 2.0 * a / (tile_size_cells * cell_size) - 1.0
+
+
+def from_tile_frame(uv, tile_size_cells: int, cell_size: float) -> np.ndarray:
+    """Inverse of ``to_tile_frame``."""
+    a = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
+    return (a + 1.0) * 0.5 * (tile_size_cells * cell_size)
