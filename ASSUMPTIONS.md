@@ -73,3 +73,19 @@ Maintained by the supervisor. Records every place where implementation.md was si
 
 - N1. `kart.max_step_m` 0.08 vs `kart.max_slope_deg` 20 at 0.2 m cells: the diagonal neighbour is 0.283 m away, so a smooth 15.8 degree slope already gave a 0.08 m step, and the step limit, not the slope limit, set the effective maximum slope. **Resolved by the user (2026-11-14):** `step_map` now divides diagonal differences by sqrt(2) (height change per cell length), which departs from section 7.4's wording. The step limit now corresponds to atan(0.08 / 0.2) = 21.8 deg on smooth ground, above the 20 deg slope limit, so the slope limit governs again. `geometry.step_limit_as_slope_deg` reports this.
 - N3. `tests/test_loop_properties.py` (added by the user's planning session) has 13 loop-level property tests of belief -> semantics -> fusion -> planner. An intermediate version had 3 failures in `test_loop_finds_the_good_route_without_scoring_everything`; the committed version passes. They are part of the suite gate from here on. implementation.md (sections 5 and 7.4, `kart.max_step_m`) was updated to match N0 and N1.
+
+## Runs on Joshimath (dev crop, `configs/dev_joshimath.yaml`)
+
+Step 11, round 0, empty belief (`uv run python -m terrainpath.run_pipeline Joshimath --override configs/dev_joshimath.yaml --round 0`):
+
+- align 2.8 s (1600 x 1600 cells, 25 tiles, all valid); geometry 0.4 s (22.0 % blocked, 23.5 % after inflation, median slope 13.3 deg); queries 9.4 min (996 queries; detour groups 391 / 305 / 202 / 98, near-straight 39 %; 29 % with keep-out zones).
+- expert 8.4–16 min: 2738 routes (1742 training, 996 `shortest` baselines), no query dropped. Preset groups: 941 routes from one preset, 356 shared by two, 445 by all three.
+- Smoothing: 1416 routes at the strongest strength, 347 at weaker ones, 975 (36 %) fell back to the shortcut polyline because no spline stayed within the 5 % cost margin.
+- First run failed `check_dataset` on 7 routes (corner touches, A26); after the fix the replanned routes were byte-identical and the check passed.
+
+Step 12, two-round dry run (`scripts/dry_run_scores.py`, then round 1, then `scripts/dry_run_check.py`): 640 made-up scores of 1.0 (round 1, provenance `dry_run_made_up`) on the 8 x 8-patch block (25.6 m square, x 108.8–134.4 m, y 211.2–236.8 m) most crossed by round-0 routes.
+
+- Round 1 took 9.6 min. For the 232 (query, preset) pairs whose round-0 route crossed the block, length inside it fell from 6775 m to 4373 m (-35 %): 211 pairs less, 3 more, 6 left it entirely. By preset: cautious -40 %, balanced -37 %, direct -29 % (ordered by semantic weight, as expected).
+- 61 of the 78 crossing queries have both ends outside the block yet still cross it, more briefly: on this crop the block sits between blocked ridges, so going around costs more than the semantic penalty.
+- All 996 `shortest` baselines identical across rounds; `queries.jsonl` and every round-0 and site file byte-identical after building round 1 (46 files hashed before and after). Dataset check passed for round 1 (2743 records).
+- Artifact noticed in previews: pinning the spline's end exactly to the goal can leave a short hook at the end of a smoothed route (within the cost margin; `metrics.max_curvature` would flag it).
