@@ -953,3 +953,25 @@ def test_planners_agree(flat_site, make_config, tmp_path):
     assert common
     for k in common:
         assert da[k] == pytest.approx(db[k], rel=1e-6)
+
+
+# --- regression: corner touches (found on Joshimath round 0) ---
+
+def test_is_clear_diagonal_corner_touch_is_not_a_crossing():
+    from terrainpath.expert import is_clear
+    """A diagonal move between two free cells passes exactly through the corner shared with two
+    blocked cells. That touch must count as clear whatever the floating-point rounding, in any
+    frame offset; a path that actually enters a blocked cell must still fail."""
+    cell = 0.2
+    for off in (0.0, 92.6, 102.4, 163.0):          # frame offsets seen on Joshimath
+        n0 = int(round(off / cell))
+        cost = np.ones((n0 + 4, n0 + 4))
+        cost[n0 + 1, n0 + 2] = np.inf               # the two cells across the diagonal
+        cost[n0 + 2, n0 + 1] = np.inf
+        a = np.array([(n0 + 1 + 0.5) * cell, (n0 + 1 + 0.5) * cell])  # free cell (n0+1, n0+1)
+        b = np.array([(n0 + 2 + 0.5) * cell, (n0 + 2 + 0.5) * cell])  # free cell (n0+2, n0+2)
+        assert is_clear(cost, np.stack([a, b]), cell, 0.1)
+        corner = (a + b) / 2
+        assert is_clear(cost, np.stack([corner, corner]), cell, 0.1)
+        into = np.array([(n0 + 2 + 0.5) * cell, (n0 + 1 + 0.5) * cell])  # centre of a blocked cell
+        assert not is_clear(cost, np.stack([a, into]), cell, 0.1)

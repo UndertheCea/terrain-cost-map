@@ -44,6 +44,7 @@ Maintained by the supervisor. Records every place where implementation.md was si
 | A22 | Semantics rerun rule | Skips only if config hash AND a content hash of belief records with round <= n match; records of later rounds never touch round n |
 | A23 | Writing over memory-mapped files on Windows | Arrays are written to a temp file and `os.replace`d; if Windows refuses because the old file is still mapped, equal-size bytes are written in place |
 | A24 | `fusion.presets` override | A YAML override merges presets by name onto the defaults; it cannot remove a default preset |
+| A26 | Boundary points in validity checks | `is_clear` (used by smoothing, `metrics.is_valid` and `check_dataset`) treats a sample within 1e-6 m of a cell boundary as clear if any touching cell is free. Found on Joshimath round 0: a diagonal move between two free cells (allowed, no corner rule) passes exactly through the corner of two blocked cells, and float rounding (92.8 / 0.2 = 463.99999999999994) made the same polyline pass in the tile frame and fail in the site frame; `check_dataset` failed 7 routes on it |
 | A25 | `all_presets(cfg)` | Configured presets in config order, then `shortest` (both weights 0) |
 
 ## Added config keys (not in section 6)

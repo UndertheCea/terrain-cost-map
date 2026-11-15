@@ -320,9 +320,21 @@ def _segments_clear(cost, a, b, cell_size: float, sample_frac: float) -> np.ndar
     return (bad == 0) & np.isfinite(_lookup(cost, a, cell_size))
 
 
+# A sample within this distance of a cell boundary touches the cells on both sides. Numeric
+# tolerance, not a tuning value: it only decides which cell a boundary point belongs to.
+_BOUNDARY_EPS_M = 1e-6
+
+
 def is_clear(cost, poly, cell_size: float, sample_frac: float) -> bool:
     """True when samples every ``sample_frac`` cells along ``poly`` (vertices included) all lie
-    inside the grid in finite cells."""
+    inside the grid in finite cells.
+
+    A sample lying on a cell boundary (within ``_BOUNDARY_EPS_M``) is clear when ANY cell it
+    touches is finite. A diagonal move between two free cells (allowed, section 7.8: no corner
+    rule) passes exactly through the shared corner of the two other cells; that zero-length
+    touch is not a crossing, and without this rule floating-point rounding decided it (ASSUMPTIONS
+    A26).
+    """
     cost = np.asarray(cost)
     poly = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
     a, b = poly[:-1], poly[1:]
@@ -331,7 +343,11 @@ def is_clear(cost, poly, cell_size: float, sample_frac: float) -> bool:
     k = np.maximum(1, np.ceil(length / (sample_frac * cell_size))).astype(np.int64)
     seg, loc = _pieces(k)
     pts = np.concatenate([poly[:1], a[seg] + ((loc + 1) / k[seg])[:, None] * d[seg]])
-    return bool(np.all(np.isfinite(_lookup(cost, pts, cell_size))))
+    ok = np.zeros(len(pts), dtype=bool)
+    for dx in (-_BOUNDARY_EPS_M, _BOUNDARY_EPS_M):
+        for dy in (-_BOUNDARY_EPS_M, _BOUNDARY_EPS_M):
+            ok |= np.isfinite(_lookup(cost, pts + np.array([dx, dy]), cell_size))
+    return bool(ok.all())
 
 
 def smooth_route(polyline, cost, cell_size: float, smooth_cfg, sample_frac: float,
