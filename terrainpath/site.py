@@ -2,9 +2,13 @@
 
 Folder layout: ``<site>/<site>.world`` (or ``model.sdf``), ``<site>/mesh/height_map.png``,
 ``<site>/mesh/aerial.png``. All data here is unscaled (generator metres).
+
+A second layout, written by ``scripts/fetch_3dep.py``: ``<site>/dem.json`` and ``<site>/dem.tif``,
+an elevation raster with no aerial image (``load_dem_site``).
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import xml.etree.ElementTree as ET
@@ -128,6 +132,7 @@ class RawSite:
     extent_ew_m: float
     extent_ns_m: float
     height_range_m: float
+    has_aerial: bool = True  # False: ``aerial`` is shaded relief made from the heights (DEM sites)
 
     @property
     def height_side(self) -> int:
@@ -158,10 +163,70 @@ class RawSite:
         return min(self.aerial_side, math.ceil(self.extent_ns_m / self.aerial_mpp - 1e-9))
 
 
+DEM_META, DEM_FILE = "dem.json", "dem.tif"
+RELIEF_TINT = (1.0, 0.97, 0.90)   # warm, so no relief pixel is the exact gray that means "no ground"
+
+
+def is_dem_site(site_folder) -> bool:
+    """True for a folder written by ``scripts/fetch_3dep.py``: ``dem.json`` beside ``dem.tif``."""
+    return (Path(site_folder) / DEM_META).is_file()
+
+
+def _relief_image(height_m: np.ndarray, known: np.ndarray, pixel_m: float, gray_value: int) -> np.ndarray:
+    """Tinted shaded relief, one pixel per mesh square (side - 1 a side); exact gray where a
+    corner of the square has no height, which the validity mask reads as "no ground"."""
+    h = 0.25 * (height_m[:-1, :-1] + height_m[1:, :-1] + height_m[:-1, 1:] + height_m[1:, 1:])
+    ok = known[:-1, :-1] & known[1:, :-1] & known[:-1, 1:] & known[1:, 1:]
+    dzdy, dzdx = np.gradient(h, float(pixel_m))
+    az, alt = math.radians(315.0), math.radians(45.0)
+    lx, ly, lz = math.sin(az) * math.cos(alt), -math.cos(az) * math.cos(alt), math.sin(alt)
+    shade = np.clip((-dzdx * lx - dzdy * ly + lz) / np.sqrt(dzdx * dzdx + dzdy * dzdy + 1.0), 0.0, 1.0)
+    img = np.round((60.0 + 180.0 * shade)[..., None] * np.asarray(RELIEF_TINT)).astype(np.uint8)
+    img[~ok] = gray_value
+    return img
+
+
+def load_dem_site(site_folder, cfg) -> RawSite:
+    """A site from an elevation raster (``dem.tif`` in metres, row 0 north, samples on the corners
+    of a mesh spanning the extents in ``dem.json``). There is no aerial image; ``aerial`` holds
+    shaded relief so the stages that expect a colour grid still run, and ``has_aerial`` is False.
+    Samples at or below the file's no-data value are not ground."""
+    folder = Path(site_folder)
+    try:
+        meta = json.loads((folder / DEM_META).read_text(encoding="utf-8"))
+        ew, ns = float(meta["extent_ew_m"]), float(meta["extent_ns_m"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise SiteError(f"site {folder}: cannot read {DEM_META}: {exc}") from exc
+    path = folder / DEM_FILE
+    if not path.is_file():
+        raise SiteError(f"site {folder}: missing {DEM_FILE}")
+    with Image.open(path) as img:
+        dem = np.array(img, dtype=np.float64)
+    if dem.ndim != 2 or dem.shape[0] != dem.shape[1]:
+        raise SiteError(f"elevation raster {path} is not a square single-band image: shape {dem.shape}")
+    if dem.shape[0] < 2:
+        raise SiteError(f"elevation raster {path} is too small")
+    if abs(ew - ns) > 1e-6 * max(ew, ns):
+        raise SiteError(f"site {folder}: a DEM site must be square on the ground, got {ew:g} x {ns:g} m")
+    nodata = meta.get("nodata")
+    known = np.isfinite(dem) if nodata is None else np.isfinite(dem) & (dem > float(nodata) + 1.0)
+    if not known.any():
+        raise SiteError(f"elevation raster {path} holds no heights")
+    lo, hi = float(dem[known].min()), float(dem[known].max())
+    height = np.where(known, dem - lo, 0.0)
+    relief = _relief_image(height, known, ew / (dem.shape[0] - 1), cfg.site.gray_value)
+    return RawSite(
+        name=folder.name, folder=os.fspath(folder), height_m=height, height_bit_depth=32,
+        aerial=relief, extent_ew_m=ew, extent_ns_m=ns, height_range_m=hi - lo, has_aerial=False,
+    )
+
+
 def load_raw_site(site_folder, cfg) -> RawSite:
     folder = Path(site_folder)
     if not folder.is_dir():
         raise SiteError(f"site folder not found: {folder}")
+    if is_dem_site(folder):
+        return load_dem_site(folder, cfg)
     ew, ns, hr = find_heightmap_size(folder)
     hpath = folder / "mesh" / "height_map.png"
     apath = folder / "mesh" / "aerial.png"
@@ -192,6 +257,7 @@ def describe_raw_site(raw: RawSite) -> dict:
         "height_bit_depth": int(raw.height_bit_depth),
         "height_m_per_px_ew": float(raw.height_mpp_ew),
         "height_m_per_px_ns": float(raw.height_mpp_ns),
+        "has_aerial": bool(raw.has_aerial),
         "aerial_side_px": raw.aerial_side,
         "aerial_m_per_px_ew": float(raw.aerial_mpp),
         "aerial_m_per_px_ns": float(raw.aerial_mpp),
