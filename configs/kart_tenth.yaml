@@ -1,0 +1,15 @@
+# Kart-resolution settings for the 1 m elevation sites (sites/<name>/dem.tif): 0.05 m cells and
+# terrain shrunk to 1/10, so a 640-cell map is 32 m of kart-sized ground made from 320 m of real
+# ground, with one real elevation sample every 2 cells. The scale is provisional (progress.md, Q5).
+paths:
+  data_dir: data/kart10
+scale:
+  xy: 0.1
+  z: 0.1
+grid:
+  cell_size_m: 0.05
+terrain:
+  block_rows: 64
+tiles:
+  size_cells: 512
+  stride_cells: 128

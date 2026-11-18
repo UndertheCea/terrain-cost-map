@@ -24,6 +24,27 @@ kart:
   max_slope_deg: 20             # provisional
   max_step_m: 0.08              # provisional
   inflate_radius_m: 0.4         # provisional
+terrain:                        # classified height map; values from the lab stack (jackal.yaml, erl_gpu_maps)
+  robot_width_m: 0.43           # robot.width
+  max_step_m: 0.06              # sensor.max_step: a height change the robot cannot drive over
+  max_slope_rad: 0.35           # sensor.max_slope (20 deg)
+  ground_window_m: 0.333        # radius of the ground median and of the slope plane
+  step_cells: 2                 # STEP_CELLS: the step rule looks this many cells around
+  field_cap_m: 2.5              # max_distance: the obstacle field's cap
+  block_rows: 256               # rows worked per block, to bound memory; does not change results
+scan:                           # search for map-sized windows of a large site; all provisional
+  window_cells: 640             # side of a candidate map (32 m at 0.05 m cells)
+  stride_cells: 160             # step between windows; must divide window_cells
+  tile_cells: 1280              # the site is classified in tiles of this side
+  workers: 3                    # tiles classified at once
+  free_share_min: 0.5           # share of the window where the kart's centre fits: at least
+  free_share_max: 0.85          # ... and at most
+  min_connected_share: 0.9      # share of that free ground in one connected region
+  max_unknown_share: 0.0        # unknown ground allowed in a window
+  n_pairs: 200                  # random start-goal pairs tried per window
+  min_separation_frac: 0.4      # their least distance, as a fraction of the window side
+  top_k: 6                      # windows picked, none overlapping
+  preview_stride: 8             # cells per pixel of the overview image
 geometry:
   slope_power: 2                # provisional
 semantics:
