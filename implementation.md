@@ -525,6 +525,24 @@ The cost picture has one pixel per map cell. Slope, height and clearance exist o
 
 The first trials (grid answers, `data/vlm/`) used fresh Claude Opus agents instead, with the images copied to a neutral scratch folder; those agents could see this project's CLAUDE.md.
 
+### 7.19 Planning tests on the VLM costs: `scripts/astar_tests.py` and `scripts/route_explorer.py`
+
+Checks of how `expert.py`'s planners behave on the VLM cost maps. Neither changes the pipeline, and neither uses the network. Both find a site's map rasters at `<candidates>/<site>/<place>/` (default `data/kart10/candidates`) and its cost at `<root>/<site>/cost_vlm.npy` (default `data/vlm_function`).
+
+Both compare the same cell costs; every one uses the same edge rule (a move costs its length times the mean of the two cells' costs):
+
+| Name | Cell cost | Blocked |
+| --- | --- | --- |
+| m1 | raw VLM cost | nothing |
+| m2 | raw VLM cost | obstacle cells |
+| m3 | `1 + w · VLM` (the `fuse_cost` form with no geometry) | obstacle cells |
+| m4 (`astar_tests.py` only) | as m3 | obstacle cells and cells whose clearance (`field.npy`) is under the margin |
+
+| Script | Main idea |
+| --- | --- |
+| `astar_tests.py` | For every site (or `--sites`): `--queries` random queries (default 10), start and goal free under m4 and at least `--min-m` apart (default 8 m), seeded by the CRC32 of the site name. Plans each with all four costs using `min_cost_paths_from`, one search per query and cost, `--workers` sites at a time. Defaults `--w 4`, `--margin 0.215` (half the kart's width). Writes `<site>/astar_batch.png` (the first three queries over the cost, obstacles and margin), `<root>/astar_tests.csv` (one row per query and cost: straight-line distance, reached, length, detour ratio, path cost, obstacle cells crossed, least clearance, mean VLM cost) and `<root>/astar_tests.html` (the summary table, then one card per site, worst raw-cost detour first) |
+| `route_explorer.py` | For each named site, `<root>/<site>/route_explorer.html`: a self-contained page (about 6 MB) where start and goal are dragged and m1 to m3 are replanned in the browser, with a slider for w, a keep-out margin slider and a choice of background (shaded height, satellite colour, VLM cost). The browser A* uses the same edge rule, heuristic and tie order as `weighted_astar`. Three reference queries are planned in Python with `weighted_astar` (w = 4, no margin), and the page shows both costs for them as a check. The markup and script are `scripts/route_explorer_template.html` |
+
 ## 8. Build order
 
 Each step is done when its tests pass.

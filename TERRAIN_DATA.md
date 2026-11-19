@@ -258,6 +258,18 @@ Run it on 3 to 4 windows of every scanned place (the two most cluttered, the one
 uv run python scripts/run_vlm_batch.py
 ```
 
+Test the planner on every VLM cost map: 10 random queries per site, each planned with the raw VLM cost, the raw cost with obstacles blocked, 1 + 4 · VLM with obstacles blocked, and the same with a 0.215 m margin. Writes `astar_batch.png` in each site's folder, plus `data/vlm_function/astar_tests.csv` and `astar_tests.html`:
+
+```bash
+uv run python scripts/astar_tests.py
+```
+
+A page to drag start and goal on one site and see the routes (`data/vlm_function/<site>/route_explorer.html`, about 6 MB each):
+
+```bash
+uv run python scripts/route_explorer.py UCSD_04
+```
+
 Redraw the figures on this page:
 
 ```bash

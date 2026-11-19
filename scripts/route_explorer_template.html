@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__SITE__ route explorer</title>
+<style>
+:root { color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#898781; --ring:rgba(11,11,11,.12);
+  --m1:#ffb000; --m2:#00b8f0; --m3:#ff3df2; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781; --ring:rgba(255,255,255,.12); } }
+:root[data-theme="dark"] { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781; --ring:rgba(255,255,255,.12); }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:1200px; margin:0 auto; padding:20px 16px 48px; }
+h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:28px 0 10px; }
+.sub { color:var(--ink2); margin:0 0 14px; }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:18px; align-items:start; }
+@media (max-width:900px) { .layout { grid-template-columns:1fr; } }
+.mapwrap { position:relative; width:100%; max-width:760px; aspect-ratio:1; }
+canvas { width:100%; height:100%; display:block; border-radius:8px; touch-action:none; cursor:crosshair; border:1px solid var(--ring); }
+.hover { color:var(--ink2); font-size:13px; font-variant-numeric:tabular-nums; min-height:20px; margin-top:6px; }
+.panel { display:flex; flex-direction:column; gap:12px; }
+.card { background:var(--surface); border:1px solid var(--ring); border-radius:10px; padding:10px 12px; }
+.card h3 { margin:0 0 6px; font-size:14px; display:flex; align-items:center; gap:8px; }
+.sw { width:22px; height:4px; border-radius:2px; display:inline-block; }
+.stats { font-size:13px; color:var(--ink2); font-variant-numeric:tabular-nums; display:grid; grid-template-columns:auto auto; gap:1px 12px; }
+.stats b { color:var(--ink); font-weight:600; }
+.ctl { display:flex; align-items:center; gap:8px; font-size:13px; margin:6px 0; flex-wrap:wrap; }
+.ctl input[type=range] { flex:1; min-width:120px; }
+.seg button { font:inherit; font-size:13px; padding:4px 10px; border:1px solid var(--ring); background:var(--surface); color:var(--ink); cursor:pointer; }
+.seg button:first-child { border-radius:6px 0 0 6px; } .seg button:last-child { border-radius:0 6px 6px 0; }
+.seg button.on { background:var(--ink); color:var(--page); }
+.note { font-size:12px; color:var(--muted); }
+.explain { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+.explain .card p { margin:4px 0; font-size:14px; color:var(--ink2); }
+code { font-size:13px; }
+table { border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+td, th { padding:3px 8px; border-bottom:1px solid var(--ring); text-align:right; } th:first-child, td:first-child { text-align:left; }
+.ok { color:#2a9d4b; } .bad { color:#d62728; }
+</style></head>
+<body><main>
+<h1>__SITE__ route explorer</h1>
+<p class="sub">Drag the green start or the yellow goal (or click to move the nearer one). Each route is the cheapest path found by the same A*, run on a different cell-cost map.</p>
+<div class="layout">
+  <div>
+    <div class="mapwrap"><canvas id="cv" width="1280" height="1280"></canvas></div>
+    <div class="hover" id="hover">Point at the map to read height, VLM cost and clearance.</div>
+  </div>
+  <div class="panel">
+    <div class="card">
+      <div class="ctl"><span>Background</span><span class="seg" id="bgseg"><button data-bg="height" class="on">Height</button><button data-bg="rgb">Satellite</button><button data-bg="cost">VLM cost</button></span></div>
+      <div class="ctl"><label><input type="checkbox" id="showObs" checked> Show obstacles</label><label><input type="checkbox" id="live" checked> Replan while dragging</label></div>
+      <div class="ctl"><span>Reference queries</span><span class="seg" id="refseg"><button data-q="0">Q0</button><button data-q="1">Q1</button><button data-q="2">Q2</button></span></div>
+    </div>
+    <div class="card" id="c1"><h3><label><input type="checkbox" data-m="0" checked></label><span class="sw" style="background:var(--m1)"></span>1 · Raw VLM cost</h3><div class="stats" id="s1"></div></div>
+    <div class="card" id="c2"><h3><label><input type="checkbox" data-m="1" checked></label><span class="sw" style="background:var(--m2)"></span>2 · Raw VLM, obstacles blocked</h3><div class="stats" id="s2"></div></div>
+    <div class="card" id="c3"><h3><label><input type="checkbox" data-m="2" checked></label><span class="sw" style="background:var(--m3)"></span>3 · 1 + w·VLM, obstacles blocked</h3>
+      <div class="ctl"><span>w</span><input type="range" id="w" min="0" max="20" step="0.5" value="4"><b id="wv">4</b></div>
+      <div class="stats" id="s3"></div></div>
+    <div class="card">
+      <div class="ctl"><span>Keep-out margin</span><input type="range" id="margin" min="0" max="0.5" step="0.01" value="0"><b id="mv">0.00 m</b></div>
+      <div class="note">Methods 2 and 3 also block cells closer than this to an obstacle. The kart's centre needs 0.215 m (half of its 0.43 m width); 0 reproduces the reference queries.</div>
+    </div>
+    <div class="card" id="refcard" style="display:none"><div class="note" style="margin-bottom:4px">Check against the Python planner (<code>weighted_astar</code>) for this query, w = 4, margin 0</div><div id="reftab"></div></div>
+  </div>
+</div>
+
+<h2>The three methods</h2>
+<div class="explain">
+  <div class="card"><h3>Same planner for all three</h3>
+    <p>8-neighbour A*. A move from cell a to cell b costs <code>step × (c(a) + c(b)) / 2</code>, with step 0.05 m straight or 0.05·√2 m diagonal. The heuristic is <code>c_min × straight-line distance</code>, which never overestimates, so each route is a cheapest one for its cost map. Only the cell cost c changes between methods.</p></div>
+  <div class="card"><h3><span class="sw" style="background:var(--m1)"></span>1 · Raw VLM cost</h3>
+    <p><code>c = VLM cost</code> (0.04 to 1). Nothing is blocked: obstacle cells only cost about 1.0, so the planner may cross one if going around costs more.</p>
+    <p>Distance is nearly free (the cheapest cell costs 0.04), so the planner will take long detours to stay on dark ground.</p></div>
+  <div class="card"><h3><span class="sw" style="background:var(--m2)"></span>2 · Raw VLM, obstacles blocked</h3>
+    <p>Same costs, but obstacle cells (and the keep-out margin) are <code>inf</code> and never entered. Usually the same route as 1 on this map, because the VLM already priced obstacles at the maximum, but it guarantees that no route crosses an obstacle.</p></div>
+  <div class="card"><h3><span class="sw" style="background:var(--m3)"></span>3 · 1 + w·VLM, obstacles blocked</h3>
+    <p>The pipeline's fusion form, <code>c = 1 + w·VLM</code>, with geometry left out here. The 1 is the price of each metre driven, so distance always counts. w sets how many extra metres the kart will drive to avoid costly ground: w = 0 is the shortest path around obstacles, and a large w approaches method 2.</p></div>
+</div>
+<script>
+const D = /*__DATA__*/null;
+const H = D.H, W = D.W, N = H * W, CELL = D.cell;
+function dec(s, T) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new T(u.buffer); }
+const COST = dec(D.cost, Float32Array), OBS = dec(D.obs, Uint8Array), FIELD = dec(D.field_cm, Uint8Array), HMM = dec(D.height_mm, Uint16Array);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const imgs = {}; for (const k in D.bg) { imgs[k] = new Image(); imgs[k].src = D.bg[k]; imgs[k].onload = draw; }
+
+// ---- binary heap ordered by (f, insertion counter), like the Python planner
+let cap = 1 << 20, hf = new Float64Array(cap), hc = new Float64Array(cap), hv = new Int32Array(cap), hs = 0;
+function grow() { cap *= 2; const f = new Float64Array(cap), c = new Float64Array(cap), v = new Int32Array(cap); f.set(hf); c.set(hc); v.set(hv); hf = f; hc = c; hv = v; }
+function hpush(f, c, v) {
+  if (hs === cap) grow();
+  let i = hs++;
+  while (i > 0) { const p = (i - 1) >> 1; if (f < hf[p] || (f === hf[p] && c < hc[p])) { hf[i] = hf[p]; hc[i] = hc[p]; hv[i] = hv[p]; i = p; } else break; }
+  hf[i] = f; hc[i] = c; hv[i] = v;
+}
+function hpop() {
+  const top = hv[0]; hs--;
+  if (hs > 0) {
+    const f = hf[hs], c = hc[hs], v = hv[hs]; let i = 0;
+    for (;;) { let l = 2 * i + 1, r = l + 1, m = i, mf = f, mc = c;
+      if (l < hs && (hf[l] < mf || (hf[l] === mf && hc[l] < mc))) { m = l; mf = hf[l]; mc = hc[l]; }
+      if (r < hs && (hf[r] < mf || (hf[r] === mf && hc[r] < mc))) { m = r; }
+      if (m === i) break; hf[i] = hf[m]; hc[i] = hc[m]; hv[i] = hv[m]; i = m; }
+    hf[i] = f; hc[i] = c; hv[i] = v;
+  }
+  return top;
+}
+const SQ2 = Math.SQRT2, MOVES = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+const gcost = new Float64Array(N), parent = new Int32Array(N), closed = new Uint8Array(N);
+// c: Float64Array cell costs; blk: Uint8Array (1 = blocked) or null
+function astar(c, blk, s, g) {
+  const si = s[0] * W + s[1], gi = g[0] * W + g[1];
+  if ((blk && (blk[si] || blk[gi]))) return null;
+  let cmin = Infinity; for (let i = 0; i < N; i++) if (!(blk && blk[i]) && c[i] < cmin) cmin = c[i];
+  gcost.fill(Infinity); parent.fill(-1); closed.fill(0); hs = 0;
+  const hk = cmin * CELL, gr = g[0], gc = g[1];
+  gcost[si] = 0; hpush(hk * Math.sqrt((s[0] - gr) ** 2 + (s[1] - gc) ** 2), 0, si);
+  let counter = 1, expanded = 0;
+  while (hs > 0) {
+    const i = hpop();
+    if (closed[i]) continue;
+    if (i === gi) break;
+    closed[i] = 1; expanded++;
+    const r = (i / W) | 0, cc = i - r * W, g0 = gcost[i], ci = c[i];
+    for (let k = 0; k < 8; k++) {
+      const dr = MOVES[k][0], dc = MOVES[k][1], nr = r + dr, nc = cc + dc;
+      if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue;
+      const j = nr * W + nc;
+      if (closed[j] || (blk && blk[j])) continue;
+      const ln = CELL * (dr && dc ? SQ2 : 1);
+      const ng = g0 + ln * 0.5 * (ci + c[j]);
+      if (ng < gcost[j]) { gcost[j] = ng; parent[j] = i; hpush(ng + hk * Math.sqrt((nr - gr) ** 2 + (nc - gc) ** 2), counter++, j); }
+    }
+  }
+  if (gcost[gi] === Infinity) return null;
+  const path = []; for (let i = gi; i !== -1; i = parent[i]) path.push(i); path.reverse();
+  return { path, cost: gcost[gi], expanded };
+}
+
+// ---- state
+const S = { start: [550, 89], goal: [411, 471], bg: "height", showObs: true, live: true, w: 4, margin: 0, vis: [true, true, true], routes: [null, null, null], ref: null };
+if (D.refs.length) { S.start = D.refs[0].start.slice(); S.goal = D.refs[0].goal.slice(); S.ref = 0; }
+const C1 = Float64Array.from(COST);
+let C3 = null, BLK = null, obsCanvas = null, marginCanvas = null;
+function buildC3() { C3 = new Float64Array(N); for (let i = 0; i < N; i++) C3[i] = 1 + S.w * COST[i]; }
+function buildBlk() {
+  const mcm = Math.round(S.margin * 100); BLK = new Uint8Array(N);
+  for (let i = 0; i < N; i++) BLK[i] = OBS[i] || (mcm > 0 && FIELD[i] < mcm) ? 1 : 0;
+  marginCanvas = maskCanvas(i => !OBS[i] && BLK[i], [255, 120, 60, 90]);
+}
+function maskCanvas(pred, rgba) {
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const ctx = cv.getContext("2d"), im = ctx.createImageData(W, H);
+  for (let i = 0; i < N; i++) if (pred(i)) { im.data.set(rgba, i * 4); }
+  ctx.putImageData(im, 0, 0); return cv;
+}
+obsCanvas = maskCanvas(i => OBS[i], [214, 39, 40, 130]);
+buildC3(); buildBlk();
+
+function snapFree(p) {  // nearest cell not blocked for methods 2 and 3
+  const i0 = p[0] * W + p[1]; if (!BLK[i0]) return p;
+  const seen = new Uint8Array(N), q = [i0]; seen[i0] = 1;
+  for (let h = 0; h < q.length; h++) { const i = q[h]; if (!BLK[i]) return [(i / W) | 0, i % W];
+    const r = (i / W) | 0, c = i % W;
+    for (const [dr, dc] of MOVES) { const nr = r + dr, nc = c + dc; if (nr < 0 || nr >= H || nc < 0 || nc >= W) continue; const j = nr * W + nc; if (!seen[j]) { seen[j] = 1; q.push(j); } } }
+  return p;
+}
+function measure(res, s, g) {
+  if (!res) return null;
+  let L = 0, maxc = 0, minf = 255, onObs = 0; const p = res.path;
+  for (let k = 0; k < p.length; k++) { const i = p[k]; maxc = Math.max(maxc, COST[i]); minf = Math.min(minf, FIELD[i]); onObs += OBS[i];
+    if (k) { const a = p[k - 1]; L += CELL * ((((a / W) | 0) !== ((i / W) | 0)) && ((a % W) !== (i % W)) ? SQ2 : 1); } }
+  const straight = CELL * Math.hypot(g[0] - s[0], g[1] - s[1]);
+  return { ...res, length: L, detour: straight ? L / straight : 1, maxc, minf: minf / 100, onObs };
+}
+function plan() {
+  S.start = snapFree(S.start); S.goal = snapFree(S.goal);
+  const t = [];
+  const run = (c, blk) => { const t0 = performance.now(); const r = measure(astar(c, blk, S.start, S.goal), S.start, S.goal); t.push(performance.now() - t0); return r; };
+  S.routes = [run(C1, null), run(C1, BLK), run(C3, BLK)];
+  S.times = t; draw(); stats();
+}
+const fmt = (x, d = 2) => x.toFixed(d);
+function stats() {
+  const straight = CELL * Math.hypot(S.goal[0] - S.start[0], S.goal[1] - S.start[1]);
+  ["s1", "s2", "s3"].forEach((id, m) => {
+    const r = S.routes[m], el = document.getElementById(id);
+    if (!r) { el.innerHTML = "<span>No path between these points</span>"; return; }
+    el.innerHTML = `<span>Length</span><b>${fmt(r.length, 1)} m (${fmt(r.detour)}× straight ${fmt(straight, 1)} m)</b>
+      <span>Path cost</span><b>${fmt(r.cost, 3)}</b>
+      <span>Highest VLM cost on route</span><b>${fmt(r.maxc)}</b>
+      <span>Closest to an obstacle</span><b>${r.onObs ? r.onObs + " cells inside" : fmt(r.minf) + " m"}</b>
+      <span>Cells expanded</span><b>${r.expanded.toLocaleString()} in ${fmt(S.times[m], 0)} ms</b>`;
+  });
+  const rc = document.getElementById("refcard");
+  const q = S.ref, same = q !== null && S.w === 4 && S.margin === 0 && D.refs[q] && D.refs[q].start + "" === S.start + "" && D.refs[q].goal + "" === S.goal + "";
+  rc.style.display = same ? "" : "none";
+  if (same) {
+    const py = D.refs[q].py; let rows = "<table><tr><th>Method</th><th>Python cost</th><th>This page</th><th></th></tr>";
+    ["m1", "m2", "m3"].forEach((k, m) => { const a = py[k] ? py[k].cost : NaN, b = S.routes[m] ? S.routes[m].cost : NaN, ok = Math.abs(a - b) < 1e-6 * Math.max(1, a);
+      rows += `<tr><td>${m + 1}</td><td>${fmt(a, 4)}</td><td>${fmt(b, 4)}</td><td class="${ok ? "ok" : "bad"}">${ok ? "match" : "differs"}</td></tr>`; });
+    document.getElementById("reftab").innerHTML = rows + "</table>";
+  }
+}
+
+// ---- drawing
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+function draw() {
+  const k = cv.width / W; ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const im = imgs[S.bg]; if (im && im.complete) ctx.drawImage(im, 0, 0, cv.width, cv.height);
+  if (S.showObs) { ctx.drawImage(obsCanvas, 0, 0, cv.width, cv.height); ctx.drawImage(marginCanvas, 0, 0, cv.width, cv.height); }
+  ctx.setLineDash([6 * k, 6 * k]); ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 1.5 * k;
+  ctx.beginPath(); ctx.moveTo((S.start[1] + .5) * k, (S.start[0] + .5) * k); ctx.lineTo((S.goal[1] + .5) * k, (S.goal[0] + .5) * k); ctx.stroke(); ctx.setLineDash([]);
+  const styles = [{ c: css("--m1"), w: 7 }, { c: css("--m2"), w: 4.5, dash: [10, 7] }, { c: css("--m3"), w: 3 }];
+  S.routes.forEach((r, m) => {
+    if (!r || !S.vis[m]) return; const st = styles[m];
+    const trace = () => { ctx.beginPath(); r.path.forEach((i, n) => { const x = (i % W + .5) * k, y = (((i / W) | 0) + .5) * k; n ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); };
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.setLineDash([]); ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.lineWidth = (st.w + 3) * k * 0.8; trace();
+    ctx.setLineDash(st.dash ? st.dash.map(v => v * k * 0.8) : []); ctx.strokeStyle = st.c; ctx.lineWidth = st.w * k * 0.8; trace();
+  });
+  ctx.setLineDash([]);
+  marker(S.start, "#2ecc71", false, k); marker(S.goal, "#ffd400", true, k);
+}
+function marker(p, col, star, k) {
+  const x = (p[1] + .5) * k, y = (p[0] + .5) * k, R = 11 * k / 2 * 1.4;
+  ctx.beginPath();
+  if (star) { for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? R * .45 : R * 1.15; ctx.lineTo(x + rr * Math.cos(a), y + rr * Math.sin(a)); } ctx.closePath(); }
+  else ctx.arc(x, y, R * .8, 0, 2 * Math.PI);
+  ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 2 * k / 2 * 1.4; ctx.strokeStyle = "#111"; ctx.stroke();
+}
+
+// ---- interaction
+function cellAt(e) { const b = cv.getBoundingClientRect(); return [Math.min(H - 1, Math.max(0, Math.floor((e.clientY - b.top) / b.height * H))), Math.min(W - 1, Math.max(0, Math.floor((e.clientX - b.left) / b.width * W)))]; }
+let drag = null, pending = false;
+function livePlan() { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; plan(); }); }
+cv.addEventListener("pointerdown", e => {
+  const p = cellAt(e), ds = Math.hypot(p[0] - S.start[0], p[1] - S.start[1]), dg = Math.hypot(p[0] - S.goal[0], p[1] - S.goal[1]);
+  drag = ds <= dg ? "start" : "goal"; S[drag] = p; S.ref = null; cv.setPointerCapture(e.pointerId);
+  S.live ? livePlan() : draw();
+});
+cv.addEventListener("pointermove", e => {
+  const p = cellAt(e), i = p[0] * W + p[1];
+  document.getElementById("hover").textContent = `x ${fmt((p[1] + .5) * CELL)} m, y ${fmt((p[0] + .5) * CELL)} m · height ${fmt(D.hmin + HMM[i] / 1000)} m · VLM cost ${fmt(COST[i])} · clearance ${OBS[i] ? "obstacle" : fmt(FIELD[i] / 100) + " m"}`;
+  if (!drag) return; S[drag] = p; S.live ? livePlan() : draw();
+});
+const end = () => { if (drag) { drag = null; plan(); } };
+cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+document.querySelectorAll("#bgseg button").forEach(b => b.onclick = () => { S.bg = b.dataset.bg; document.querySelectorAll("#bgseg button").forEach(x => x.classList.toggle("on", x === b)); draw(); });
+document.querySelectorAll("#refseg button").forEach(b => b.onclick = () => { const q = +b.dataset.q; S.start = D.refs[q].start.slice(); S.goal = D.refs[q].goal.slice(); S.ref = q; plan(); });
+document.querySelectorAll("input[data-m]").forEach(b => b.onchange = () => { S.vis[+b.dataset.m] = b.checked; draw(); });
+document.getElementById("showObs").onchange = e => { S.showObs = e.target.checked; draw(); };
+document.getElementById("live").onchange = e => { S.live = e.target.checked; };
+document.getElementById("w").oninput = e => { S.w = +e.target.value; document.getElementById("wv").textContent = S.w; buildC3(); S.ref = S.ref; plan(); };
+document.getElementById("margin").oninput = e => { S.margin = +e.target.value; document.getElementById("mv").textContent = fmt(S.margin) + " m"; buildBlk(); plan(); };
+plan();
+</script>
+</main></body></html>
