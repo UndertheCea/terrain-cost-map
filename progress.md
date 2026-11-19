@@ -1,6 +1,6 @@
 # Terrain Traversal Path Diffusion: Roadmap and Design Decisions
 
-Revision 13 · 2026-11-17 · First API call: gpt-5.5 wrote UCSD 4's cost with 16 functions in 43 s; step 6 now draws the cost as a picture in an HTML page, with no JSON file of the function; any function may be reused, up to 100 per map. Revision 12 (11-17): The VLM now answers with a cost function built from a library of simple functions, not a 16 x 16 grid; the prompt says a flat hilltop is cheap after a costly climb. Revision 11 (11-17): Window selection leans towards cluttered windows and leaves out open ones; new questions on open maps (Q11) and valley or hill (Q12). Revision 10 (11-17): VLM trials on seven kinds of ground, the ratings mostly copy the obstacle map. Revision 9 (11-17) made Claude the VLM: a fresh Opus agent rates each map from a height image and an obstacle image. Revision 8 (11-17) added the scan step and the scale to the chart, after 20 places were scanned overnight. Revision 7 (11-16) moved sites to 1 m elevation data in the USA, UCSD among them. Revision 6 (11-16) was the redesign after the meeting with the instructor: the loop of revisions 3 to 5 is dropped.
+Revision 16 · 2026-11-19 · A* tests on UCSD 4, then on all 82 VLM sites: the raw VLM cost makes long detours, crosses obstacles in a quarter of routes and has zero-cost ground on 25 sites; the fused 1 + 4 · VLM with obstacles blocked does not. Revision 15 (11-18): The VLM ran on 81 windows from 21 places (3 to 4 per place), with one gallery of all cost maps; result and terms pages merged into one. Revision 14 (11-18): New window limits from the maps the user turned down: obstacle maps need 70 % free, no obstacle patch over 15 % and a 90th percentile detour of at most 1.6; up to 2 open maps per place; 154 candidates (123 obstacle, 31 open). Revision 13 (11-17): First API call: gpt-5.5 wrote UCSD 4's cost with 16 functions in 43 s; step 6 now draws the cost as a picture in an HTML page, with no JSON file of the function; any function may be reused, up to 100 per map. Revision 12 (11-17): The VLM now answers with a cost function built from a library of simple functions, not a 16 x 16 grid; the prompt says a flat hilltop is cheap after a costly climb. Revision 11 (11-17): Window selection leans towards cluttered windows and leaves out open ones; new questions on open maps (Q11) and valley or hill (Q12). Revision 10 (11-17): VLM trials on seven kinds of ground, the ratings mostly copy the obstacle map. Revision 9 (11-17) made Claude the VLM: a fresh Opus agent rates each map from a height image and an obstacle image. Revision 8 (11-17) added the scan step and the scale to the chart, after 20 places were scanned overnight. Revision 7 (11-16) moved sites to 1 m elevation data in the USA, UCSD among them. Revision 6 (11-16) was the redesign after the meeting with the instructor: the loop of revisions 3 to 5 is dropped.
 
 Implementation instructions for the building blocks are in [implementation.md](implementation.md). Its section 0 says which parts still apply.
 
@@ -13,7 +13,7 @@ The plan is now a one-way pipeline. Each site is turned into a classified height
 - **VLM:** outside the training loop. It writes one cost function for each of 10 sites, once. The function can be evaluated at any point; the planner reads it on the map's cells.
 - **Dataset:** 10 sites, 100 start and goal pairs each, 1000 samples in total.
 - **Sites:** places in the USA with 1 m elevation data, the UCSD campus among them. The generator's Joshimath sample was the first test only.
-- **Order of work:** first make and look at the classified height map (done), then choose the 10 sites (started: 20 places scanned, 110 candidate maps, see "Choosing the 10 sites").
+- **Order of work:** first make and look at the classified height map (done), then choose the 10 sites (started: 21 places scanned, 154 candidate maps under the 11-18 limits, 123 with obstacles and 31 open, see "Choosing the 10 sites").
 
 ## What changed on 11-16
 
@@ -32,7 +32,7 @@ The plan is now a one-way pipeline. Each site is turned into a classified height
 flowchart TD
     G["1. Elevation data<br/>USGS 1 m bare-earth elevation of a real place, 2 km square"] --> A["2. Scaling<br/>Shrunk to 1/10 (provisional), height and distance alike;<br/>grid of 0.05 m cells, the kart map's resolution"]
     A --> T["3. Classified height map<br/>Ground, a label per cell, obstacle map, obstacle field<br/>(the kart's rules)"]
-    T --> SC["3b. Scan<br/>Rank every 32 m window of the place;<br/>cut the best out as candidate maps"]
+    T --> SC["3b. Scan<br/>Rank every 32 m window of the place;<br/>cut the best out as candidate maps:<br/>up to 6 with obstacles, 2 open"]
     SC --> V3["4. Look<br/>Gallery and 3D view of height, labels, clearance"]
     V3 --> S["5. Choose 10 sites"]
     S --> V["6. VLM cost function<br/>One per site, once: cost(x, y) from a library of simple functions;<br/>evaluated on the map's cells for the planner"]
@@ -47,7 +47,7 @@ flowchart TD
 | --- | --- | --- |
 | 1, 2 | A 2 km square of 1 m elevation is fetched, aimed at mixed ground, then shrunk and resampled to one grid. The 1/10 shrink is provisional (Q5) | Built (`scripts/fetch_3dep.py`, `scripts/build_places.py`, `site.py`, `align.py`). 20 places fetched |
 | 3 | The kart's rules label every cell and give the obstacle map | Built 11-16 (`terrain.py`) |
-| 3b | The whole place is classified, every 32 m window measured, and up to 6 picked and built as candidate maps | Built 11-16 (`scan.py`). 110 candidate maps from 20 places |
+| 3b | The whole place is classified, every 32 m window measured, and up to 6 obstacle maps and 2 open maps picked and built as candidate maps | Built 11-16 (`scan.py`); limits changed 11-18 (decision log). 154 candidate maps from 21 places: 123 obstacle maps, 31 open maps |
 | 4 | A 3D page and a PNG per candidate, and one gallery page of them all (`data/kart10/index.html`) | Built 11-16 (`view3d.py`, `gallery.py`) |
 | 5 | Pick 10 sites | Next: by eye from the gallery |
 | 6 | The VLM writes a cost function for each site | Started 11-17 (`vlm.py`, `scripts/run_vlm.py`). An OpenAI vision model through the API sees a height image and an obstacle image and writes cost(x, y) from a library of simple functions of the position, slope, height and clearance, at most 100 of them. The cost is drawn as a picture in an HTML page. First call made on UCSD 4 (`data/vlm_function/UCSD_04/`); the other six trial maps not yet. The first prompt's 16 x 16 grids are in `data/vlm/`; that form is replaced |
@@ -137,6 +137,8 @@ At real size the map holds one embankment, which cuts it in two, and the 1 m sam
 
 **The scan leans towards cluttered windows and leaves out open ones (11-17, all 21 scanned places).** A window passes with free share from 50 to 85 %, and the picks are taken by most blocked lines first. That ranking leans only a little towards busy windows (blocked share against obstacle share, r = 0.32 median over places; picks have a median 15 % obstacle against 12 % for all passing windows), so the low floor is what lets heavy windows in. Picks run from 4 to 43 % obstacle cells, and in hilly places they sit near the floor: AlabamaHills 23 to 36 %, DeathValleyFan 22 to 43 %, CarrollCanyon 11 to 35 %. The 85 % ceiling removes every open window: PalouseHills has 0 passing of 484 (all are over 85 % free), though 234 of its windows have under 2 % obstacle and a median relief of 3.4 m at kart scale (up to 5.2 m). Raising the floor to 70 % still leaves 10 or more passing windows in every place that has picks now except BorregoBadlands (3). Open windows with real relief: PalouseHills, LoessHills (median 3.3 m), AlabamaHills (2.6 m), SunsetCrater and DeathValleyFan (up to 8.8 and 6.1 m) (Q11).
 
+**New limits from the maps the user turned down (11-18).** The user looked at the candidates and turned down three kinds: too much blocked ground (CarrollCanyon 01, TwinPeaksSF 01, FontsPointBadlands 05, all six of AlabamaHills: 50 to 63 % free), one block covering much of the map (SunsetCrater 04: one patch of 29 %), and a wall or ditch the kart cannot get across except by one narrow gap (CarrollCanyon 06, LoessHills 05). Each kind has its own measure: the free share, the largest single obstacle patch, and the detour (shortest route through free ground over the straight distance, for 320 random far-apart pairs). The 90th percentile detour separates the barrier maps: 2.27 and 2.91 for the two turned down, 2.28 to 2.94 for five more of the same kind (UCSD 06, AmboyCrater 04, WhiteSands 06, DrumhellerChannels 06, MimaMounds 04), against 1.12 to 1.47 for maps with scattered obstacles. The median detour was tried first and is not enough: a band off to one side is crossed by few pairs. PalouseHills `r2240_c3040` has a slope band across three quarters of the map with a median of 1.04, while a route across its closed end is 3.65 times the straight line (90th percentile 1.76). With limits of 70 % free, 15 % patch and 1.6 detour, 4152 windows pass as obstacle maps over the 21 places, at least 24 in every place (DeathValleyFan; they overlap, so it gives 4 picks and BorregoBadlands 5). The 123 obstacle maps picked have 70 to 96 % free (median 81 %), 2 to 19 % obstacle (median 10 %), a largest patch of at most 15 % (median 3 %) and a 90th percentile detour of 1.01 to 1.60 (median 1.44). Open maps (at most 2 % obstacle, at least 1.5 m of hill once the tilt is taken off) come from 18 places: 31 picked, hill 1.5 to 4.2 m (median 2.1 m), most in PalouseHills (233 passing), SunsetCrater (184), LoessHills (148) and MimaMounds (66) (Q11).
+
 ## VLM trials (11-17)
 
 These trials used the first prompt, which asked for a 16 x 16 grid of ratings. That form is replaced by a cost function (next section), so the grids are a record of the first prompt, not cost maps to plan on.
@@ -178,7 +180,7 @@ cost(x, y) = clamp(base + sum over terms of weight * f(input) * g(input) * ..., 
 | Inputs | The position, for shapes placed on the map; x or y alone; slope in degrees, height above the lowest point and clearance to the nearest black cell, which the pipeline measures from the same ground the image shows |
 | The library | The user's list of 18: Gaussian (a shape on the map, or a band of one input), Gaussian mixture, anisotropic RBF, exponential, inverse distance, logistic (sigmoid is the same), ReLU, hinge, softplus, tanh, step, clamp, quadratic, power, absolute value, logarithmic, piecewise. The exact formulas are in implementation.md, section 7.18 |
 | How many functions | Any function may be used many times, each with its own parameters. At most 100 functions in all, counting those under `times`; fewer is fine. The result reports the count |
-| Out | No file of the function: it stays only in the answer as received (`reply.txt`). The cost is drawn as a picture, one pixel per 0.05 m cell (`cost.png`), and shown on one self-contained page (`vlm_result.html`) with the inputs, the number of functions used, the tally by function and the model's notes. `cost_vlm.npy` holds the same values for the planner |
+| Out | No file of the function: it stays only in the answer as received (`reply.txt`). The cost is drawn as a picture, one pixel per 0.05 m cell (`cost.png`), and shown on one self-contained page (`vlm_result.html`) with the number of functions used, the tally by function, the inputs and the model's notes. The same page shows how the terms stack up: each term's own map, a slider that adds them one by one, and every term's value at the point under the pointer. `cost_vlm.npy` holds the same values for the planner |
 | Which model | The call goes through the OpenAI API with the key in `.env` (`scripts/run_vlm.py`), to `gpt-5.5-2026-04-23`. The grid trials used Claude Opus agents, so a difference between the two may come from the model as well as from the prompt |
 
 A hand-written sample reply on UCSD 4 went through the whole path: parsed, evaluated, drawn and shown in 3D. With a slope term the flat plateaus stay cheap and only their sides are costly, which is what the prompt asks for. The sample was written to test the code and is not a result. The other six trial maps have inputs in `data/vlm_function/<candidate>/` from before the 100-function line was added; `scripts/run_vlm.py` writes them again when it runs.
@@ -198,6 +200,41 @@ A hand-written sample reply on UCSD 4 went through the whole path: parsed, evalu
 **The cost follows steepness, and flat tops stay cheap.** Three slope terms (logistic at 7 and 13 degrees, tanh from 16) carry most of it, so the plateaus are green and the banks red, with a sharp drop at each brow, as the prompt asks. Two clearance terms add a buffer beside black cells. Seven anisotropic RBFs and a Gaussian mixture of seven bumps add 0.06 to 0.14 on banks, rims and rough ground the model named; a small negative term favours broad flat clear areas.
 
 **It follows the obstacle map more closely than the grid did.** The slope and clearance terms trace the black cells, so r rises from 0.84 to 0.92. The model's own judgment is in the placed shapes, a small part of the cost. This is the open part of Q4: with slope and clearance as inputs, the function restates the geometry the planner already charges for. Model and prompt both changed, so the two columns do not separate their effects.
+
+**81 windows from 21 places (11-18).** `scripts/run_vlm_batch.py` ran `gpt-5.5-2026-04-23` on 3 to 4 windows per place: the two most cluttered, the one with most relief, and one open window where there is one (`data/vlm_function/selection.txt`). The gallery of all results is `data/vlm_function/index.html`. Every answer was valid on the first try.
+
+| Per window | Least | Median | Most |
+| --- | --- | --- | --- |
+| Functions used | 8 | 20 | 36 |
+| Terms | 8 | 14 | 22 |
+| Cost vs obstacle share per 2 m square (r) | 0.33 | 0.80 | 0.93 |
+| Mean cost on free ground | 0.09 | 0.28 | 0.53 |
+| Seconds | 32 | 55 | 1058 |
+| Output tokens | 2263 | 6142 | 9623 |
+
+In all, 396,000 input tokens and 506,000 output tokens. No answer came near the 100-function limit. Over all windows the cost follows the obstacle map less closely than on UCSD 4 alone (median r 0.80 against 0.92); one SunsetCrater window has no obstacle cells, so it has no r.
+
+**Planning on the raw VLM cost takes long detours (11-19).** A first test of `weighted_astar` on UCSD 4's `cost_vlm.npy` (3 random queries on free ground, unchanged code; picture `data/vlm_function/UCSD_04/astar_test.png`, interactive page `route_explorer.html` beside it). The raw cost runs from 0.04 to 1 and blocks nothing, so distance is almost free: one route is 47.9 m for a 26.5 m straight line. Setting obstacles to `inf` gives the same routes here, because the VLM already prices obstacles near 1 (not true on other sites; see below). The fusion form `1 + 4 · VLM` with obstacles blocked gives 22.1, 31.1 and 25.4 m (straight lines 20.4, 26.5, 22.5 m) against 23.3, 47.9 and 29.1 m on the raw cost. So the planner should use the VLM cost only inside `fuse_cost`, never directly. The obstacle mask was not inflated in this test, and routes run along obstacle edges.
+
+| Cell cost | Q0 | Q1 | Q2 |
+| --- | --- | --- | --- |
+| Raw VLM | 23.3 m | 47.9 m | 29.1 m |
+| Raw VLM, obstacles `inf` | 23.3 m | 47.9 m | 29.1 m |
+| 1 + 4 · VLM, obstacles `inf` | 22.1 m | 31.1 m | 25.4 m |
+
+**The same test on all 82 VLM sites (11-19).** 10 random queries per site (start and goal at least 8 m apart and 0.215 m clear of obstacles), each planned with four cell costs; a fourth variant adds the kart's half-width margin. Results are in `data/vlm_function/astar_tests.csv`, with a page of all sites in `astar_tests.html` and a picture per site (`astar_batch.png`).
+
+| Cell cost | Median detour | 90th percentile | Worst | Routes crossing an obstacle | No path |
+| --- | --- | --- | --- | --- | --- |
+| 1. Raw VLM | 1.32 | 2.85 | 60.1 | 23.5 % | 0 |
+| 2. Raw VLM, obstacles `inf` | 1.38 | 3.26 | 60.1 | 0 | 3 |
+| 3. 1 + 4 · VLM, obstacles `inf` | 1.13 | 1.48 | 3.4 | 0 | 3 |
+| 4. As 3, plus 0.215 m margin | 1.14 | 1.61 | 4.6 | 0 | 15 |
+
+- On UCSD 4 the raw cost happened to avoid obstacles. Over all sites, a quarter of raw-cost routes cut through obstacles (median 12 cells, up to 77), so obstacles must be blocked, not only priced.
+- 25 of the 82 cost maps clamp part of the ground to exactly 0 (up to 38 % of CarrollCanyon_r2560_c1920). Extra length on those cells is free, so the cheapest raw-cost route can wander: 560 m for a 19.5 m straight line. This is the c_min = 0 case; the fused cost removes it, because every cell then costs at least 1.
+- In 36 % of queries the raw-cost route is more than 20 % longer than the fused one; the reverse happens in 4.5 %.
+- Without the margin, 27 % of fused routes pass closer than 0.215 m to an obstacle, so the kart would clip it. The margin lengthens routes very little (median ratio 1.00, 90th percentile 1.07) but disconnects 15 of 820 queries.
 
 ## Problem statement
 
@@ -244,6 +281,8 @@ Given a classified height map with a start and a goal, produce the path a carefu
 | 11-17 | What step 6 writes | No JSON file of the function. The cost is a picture (one pixel per 0.05 m cell) in an HTML page, with the number of functions used | New (the user; the resolution was left to us) |
 | 11-17 | The VLM, for the function prompt | An OpenAI vision model through the API, with the key in `.env`: `gpt-5.5-2026-04-23`, the newest model the key lists with a dated snapshot | New (the user asked to use the key) |
 | 11-17 | Robot size in the prompt | 0.43 m wide and 0.7 m long. The width is the Jackal's, from the lab config; the length is the kart's provisional `kart.length_m` | New (the user asked for the length) |
+| 11-18 | Window limits | Obstacle maps need the kart's centre to fit on at least 70 % of the map, no single obstacle patch over 15 % of it, and a 90th percentile detour of at most 1.6 (one route in ten may be at most 1.6 times the straight line), so no wall or ditch cuts the map with one narrow gap. Ranked by the share of routes that bend. Replaces free share 50 to 85 % ranked by blocked straight lines | New (the user named the maps to turn down; the limits were set from them) |
+| 11-18 | Open maps | Up to 2 more per place of almost all-traversable ground (obstacles at most 2 %) with at least 1.5 m of hill once the tilt is taken off, like PalouseHills | New (the user) |
 
 ## Open questions
 
@@ -261,7 +300,7 @@ These need an answer before the step they block.
 | Q8 | Is the obstacle map a yes or no mask, or the distance field? | Model inputs | Both are written. Start with the mask |
 | Q9 | Should unknown ground be an obstacle for the model? | Model inputs | Yes: the kart's planner does not drive onto it either |
 | Q10 | Should buildings be obstacles on campus sites? | UCSD site | The elevation is bare earth: buildings are removed and leave flat pads. Building outlines from OpenStreetMap could be added as `raised` cells. Not done |
-| Q11 | Should some of the 10 sites be open maps, almost all traversable, and how cluttered may the others be? | Choosing sites | Raised 11-17. The scan keeps free share at 50 to 85 %, so picks run up to 43 % obstacle and open places such as PalouseHills give none (findings below). Proposed: raise the floor to 70 %, and add an open band (obstacle under 2 %) ranked by relief. Not decided |
+| Q11 | Should some of the 10 sites be open maps, almost all traversable, and how cluttered may the others be? | Choosing sites | Answered 11-18 (decision log): yes, up to 2 open maps per place; obstacle maps need 70 % free, no patch over 15 % and a 90th percentile detour of at most 1.6. How many of the 10 sites are open maps is not decided |
 | Q12 | On open ground, should a route go along the low ground (valley, ditch) or over the hill? | Step 7 cost; matters most for open maps (Q11) | Raised 11-17. The geometric cost is `1 + w_g (slope / 20°)²` per metre: it does not depend on the direction of travel. Climbing straight up, going down, and driving across a slope all cost the same, and height gained costs nothing in itself. So the planner goes round a hill or along a valley floor when that is shorter in cost, and when it must cross it picks the narrowest gentle part, at any angle. Not decided: whether to charge for climbing and for driving across a slope (tipping), and whether low ground needs the VLM (wet or soft) |
 
 ## Choosing the 10 sites
@@ -281,8 +320,8 @@ Where the choice stands:
 
 | | |
 | --- | --- |
-| Places scanned | 22 fetched: 20 with candidate maps, 1 too gentle (PalouseHills), 1 too flat to scan (MammothCaveKarst). The list is in [TERRAIN_DATA.md](TERRAIN_DATA.md), section 3 |
-| Candidate maps built | 110, each with a 3D page; all in the gallery `data/kart10/index.html` |
+| Places scanned | 22 fetched: 21 with candidate maps (PalouseHills, too gentle under the first limits, gives open maps since 11-18), 1 too flat to scan (MammothCaveKarst). The list is in [TERRAIN_DATA.md](TERRAIN_DATA.md), section 3 |
+| Candidate maps built | 154 under the 11-18 limits, each with a 3D page, all in the gallery `data/kart10/index.html`: 123 obstacle maps (6 per place, 5 in BorregoBadlands, 4 in DeathValleyFan) and 31 open maps from 18 places (none in BistiBadlands, CarrollCanyon, WhiteSands). The 110 from the first limits stay on disk as `<place>_01` to `_06` for the VLM trials |
 | Still to decide | The scale (Q5); how many of the 10 come from each place; which other kinds of terrain to add; whether the campus gets buildings (Q10) |
 | Not yet looked at | Whether two maps from the same place are different enough to count as two sites |
 

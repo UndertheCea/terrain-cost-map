@@ -106,12 +106,21 @@ def write_gallery(data_dir, title: str = "Candidate maps") -> Path:
         if not p["candidates"]:
             parts.append("<p class='note'>No window passed the scan's limits here.</p>")
         for i, c in enumerate(p["candidates"], 1):
+            n, kind = c.get("pick", i), c.get("kind", "obstacles")
+            if kind == "open":
+                extra = f"hill {c['hill_m']:.1f} m"
+            elif "detour_p90" in c:
+                extra = (f"detour {c['detour_median']:.2f} median, {c['detour_p90']:.2f} at 90 % "
+                         f"&middot; routes bending {_pct(c['bend_share'])}")
+            else:
+                extra = f"connected {_pct(c['connected_share'])}"
             parts.append(
                 f"<a class='cand' href='{_rel(c['folder'] / VIEW_NAME, data_dir)}'>"
-                f"<img loading='lazy' alt='Candidate {i}' src='{_rel(c['folder'] / THUMB_NAME, data_dir)}'>"
-                f"<span class='cname'>{html.escape(c['candidate'])}</span>"
-                f"<span class='nums'>kart fits {_pct(c['free_share'])} &middot; connected {_pct(c['connected_share'])}"
-                f"<br>relief {c['relief_m']:.1f} m &middot; obstacles {_pct(c['obstacle_share'])}</span></a>")
+                f"<img loading='lazy' alt='Candidate {n}' src='{_rel(c['folder'] / THUMB_NAME, data_dir)}'>"
+                f"<span class='cname'>{n} &middot; {'open map' if kind == 'open' else 'obstacle map'}</span>"
+                f"<span class='nums'>{html.escape(c['candidate'])}<br>"
+                f"kart fits {_pct(c['free_share'])} &middot; obstacles {_pct(c['obstacle_share'])}"
+                f"<br>relief {c['relief_m']:.1f} m &middot; {extra}</span></a>")
         parts.append("</div></div></section>")
     parts.append("</main><footer><span class='sw' style='background:#b0cca0'></span>traversable "
                  "<span class='sw' style='background:#c81e4a'></span>step "

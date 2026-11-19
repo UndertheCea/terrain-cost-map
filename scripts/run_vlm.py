@@ -71,6 +71,12 @@ def build_payload(prompt: str, images: dict, model: str, reasoning_effort: str |
     return payload
 
 
+def estimate_input_tokens(prompt: str, images: dict, per_image: int = 2500) -> int:
+    """A deliberately high estimate of the request's input tokens: 3 characters per text token and
+    ``per_image`` for each image (a high-detail image costs about 2000 at most)."""
+    return len(prompt) // 3 + per_image * len(images) + 100
+
+
 def reply_text(resp: dict) -> str:
     """The text of every output message in a finished response, joined."""
     parts = [c.get("text", "") for item in resp.get("output", []) if item.get("type") == "message"
@@ -126,6 +132,8 @@ def main(argv=None) -> int:
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--reasoning-effort", default=None, help="low, medium or high (default: the model's own)")
     p.add_argument("--max-output-tokens", type=int, default=32000)
+    p.add_argument("--max-context-tokens", type=int, default=250_000,
+                   help="input plus output stays under this; the output cap is lowered to fit")
     p.add_argument("--env", default=".env")
     p.add_argument("--config", default="configs/default.yaml")
     p.add_argument("--override", default="configs/kart_tenth.yaml")
@@ -136,7 +144,14 @@ def main(argv=None) -> int:
     key = load_key(args.env)
     prompt = V.make_inputs(cand, out, given_dir="", length_m=cfg.kart.length_m)
     images = {name: (out / name).read_bytes() for name in ("height.png", "obstacle.png")}
-    payload = build_payload(prompt, images, args.model, args.reasoning_effort, args.max_output_tokens)
+    est_in = estimate_input_tokens(prompt, images)
+    room = args.max_context_tokens - est_in
+    if room <= 0:
+        raise SystemExit(f"the input alone is about {est_in} tokens, over the {args.max_context_tokens} limit")
+    max_out = min(args.max_output_tokens, room)
+    print(f"input about {est_in} tokens; output capped at {max_out}; "
+          f"context stays under {args.max_context_tokens}", flush=True)
+    payload = build_payload(prompt, images, args.model, args.reasoning_effort, max_out)
 
     print(f"asking {args.model} about {cand.parent.name} ...", flush=True)
     t0 = time.time()

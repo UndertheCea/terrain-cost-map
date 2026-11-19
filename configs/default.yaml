@@ -37,13 +37,20 @@ scan:                           # search for map-sized windows of a large site; 
   stride_cells: 160             # step between windows; must divide window_cells
   tile_cells: 1280              # the site is classified in tiles of this side
   workers: 3                    # tiles classified at once
-  free_share_min: 0.5           # share of the window where the kart's centre fits: at least
-  free_share_max: 0.85          # ... and at most
+  free_share_min: 0.7           # obstacle maps: share of the window where the kart's centre fits, at least
+  free_share_max: 1.0           # ... and at most
   min_connected_share: 0.9      # share of that free ground in one connected region
   max_unknown_share: 0.0        # unknown ground allowed in a window
-  n_pairs: 200                  # random start-goal pairs tried per window
+  max_patch_share: 0.15         # obstacle maps: largest single obstacle patch, as a share of the window
+  max_detour_p90: 1.6           # obstacle maps: 90th percentile of route length over straight length, far pairs
+  bend_detour: 1.1              # a route "bends" when it is this much longer than straight (ranking)
+  n_pairs: 320                  # random start-goal pairs tried per window
+  n_sources: 16                 # ... from this many starts (one route search each)
   min_separation_frac: 0.4      # their least distance, as a fraction of the window side
-  top_k: 6                      # windows picked, none overlapping
+  top_k: 6                      # obstacle maps picked, none overlapping
+  open_obstacle_max: 0.02       # open maps: obstacle share at most
+  open_min_hill_m: 1.5          # open maps: height range once the window's tilt is removed, at least
+  open_top_k: 2                 # open maps picked, after the obstacle maps, none overlapping
   preview_stride: 8             # cells per pixel of the overview image
 geometry:
   slope_power: 2                # provisional

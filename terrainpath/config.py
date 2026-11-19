@@ -90,13 +90,20 @@ class ScanCfg:
     stride_cells: int = 160
     tile_cells: int = 1280
     workers: int = 3
-    free_share_min: float = 0.5
-    free_share_max: float = 0.85
+    free_share_min: float = 0.7
+    free_share_max: float = 1.0
     min_connected_share: float = 0.9
     max_unknown_share: float = 0.0
-    n_pairs: int = 200
+    max_patch_share: float = 0.15
+    max_detour_p90: float = 1.6
+    bend_detour: float = 1.1
+    n_pairs: int = 320
+    n_sources: int = 16
     min_separation_frac: float = 0.4
     top_k: int = 6
+    open_obstacle_max: float = 0.02
+    open_min_hill_m: float = 1.5
+    open_top_k: int = 2
     preview_stride: int = 8
 
 
@@ -459,14 +466,21 @@ def _from_dict(d: dict) -> Config:
     _require(terrain.block_rows >= 1, "terrain.block_rows", "must be >= 1")
 
     scan = _build_flat(ScanCfg, "scan", d["scan"], ints=("window_cells", "stride_cells", "tile_cells", "workers",
-                                                         "n_pairs", "top_k", "preview_stride"))
-    for f in ("window_cells", "stride_cells", "tile_cells", "workers", "n_pairs", "top_k", "preview_stride"):
+                                                         "n_pairs", "n_sources", "top_k", "open_top_k",
+                                                         "preview_stride"))
+    for f in ("window_cells", "stride_cells", "tile_cells", "workers", "n_pairs", "n_sources", "top_k",
+              "preview_stride"):
         _require(getattr(scan, f) >= 1, f"scan.{f}", "must be >= 1")
+    _require(scan.open_top_k >= 0, "scan.open_top_k", "must be >= 0")
+    _require(scan.n_sources <= scan.n_pairs, "scan.n_sources", "must be <= scan.n_pairs")
     _require(scan.window_cells % scan.stride_cells == 0, "scan.stride_cells", "must divide scan.window_cells")
     _require(0 <= scan.free_share_min <= scan.free_share_max <= 1, "scan.free_share_min",
              "need 0 <= free_share_min <= free_share_max <= 1")
-    for f in ("min_connected_share", "max_unknown_share"):
+    for f in ("min_connected_share", "max_unknown_share", "max_patch_share", "open_obstacle_max"):
         _require(0 <= getattr(scan, f) <= 1, f"scan.{f}", "must be in [0, 1]")
+    for f in ("max_detour_p90", "bend_detour"):
+        _require(getattr(scan, f) >= 1, f"scan.{f}", "must be >= 1")
+    _require(scan.open_min_hill_m >= 0, "scan.open_min_hill_m", "must be >= 0")
     _require(0 < scan.min_separation_frac < 1, "scan.min_separation_frac", "must be in (0, 1)")
 
     geometry = _build_flat(GeometryCfg, "geometry", d["geometry"])

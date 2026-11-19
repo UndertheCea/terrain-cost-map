@@ -75,6 +75,7 @@ terrain/
     build_places.py        many places at once (7.17)
     make_terrain_figures.py
     run_vlm.py             the VLM call through the OpenAI API (7.18)
+    run_vlm_batch.py       run_vlm.py on 3 to 4 windows per place, then the gallery (7.18)
     dry_run_scores.py, dry_run_check.py   two-round dry run (loop era)
   terrainpath/
     config.py  site.py  align.py             7.1 to 7.3
@@ -153,11 +154,16 @@ One YAML file, loaded into typed, immutable objects. Unknown keys are an error. 
 | `terrain.block_rows` | 256 | Rows worked per block, to bound memory; does not change results |
 | `scan.window_cells`, `scan.stride_cells` | 640, 160 (provisional) | Side of a candidate map and the step between candidates; the stride must divide the side |
 | `scan.tile_cells`, `scan.workers` | 1280, 3 | The site is classified in tiles of this side, this many at once |
-| `scan.free_share_min`, `scan.free_share_max` | 0.5, 0.85 (provisional) | A window passes when the share where the kart's centre fits lies between these |
-| `scan.min_connected_share` | 0.9 (provisional) | ... and this share of that free ground is one region |
-| `scan.max_unknown_share` | 0 | ... and it has no more unknown ground than this |
-| `scan.n_pairs`, `scan.min_separation_frac` | 200, 0.4 | Random start and goal pairs tried per window, and their least distance as a fraction of the window |
-| `scan.top_k` | 6 | Windows picked per site |
+| `scan.free_share_min`, `scan.free_share_max` | 0.7, 1.0 (provisional) | An obstacle map has the share where the kart's centre fits between these |
+| `scan.min_connected_share` | 0.9 (provisional) | Both kinds: this share of the free ground is one region |
+| `scan.max_unknown_share` | 0 | Both kinds: no more unknown ground than this |
+| `scan.max_patch_share` | 0.15 (provisional) | An obstacle map's largest single obstacle patch, as a share of the window |
+| `scan.max_detour_p90` | 1.6 (provisional) | An obstacle map's 90th percentile detour (route length over straight length) |
+| `scan.bend_detour` | 1.1 | Obstacle maps are ranked by the share of routes with a detour above this |
+| `scan.n_pairs`, `scan.n_sources`, `scan.min_separation_frac` | 320, 16, 0.4 | Random start and goal pairs tried per window, the starts they come from, and their least distance as a fraction of the window |
+| `scan.top_k` | 6 | Obstacle maps picked per site |
+| `scan.open_obstacle_max`, `scan.open_min_hill_m` | 0.02, 1.5 (provisional) | An open map has at most this obstacle share and at least this hill (m, kart scale) |
+| `scan.open_top_k` | 2 | Open maps picked per site, after the obstacle maps |
 | `scan.preview_stride` | 8 | Cells per pixel of the overview image |
 | `geometry.slope_power` | 2 | Shape of the slope cost curve |
 | `semantics.provider` | `belief` | `belief`, `zero` or `file` |
@@ -441,17 +447,24 @@ Bare earth means buildings and trees are removed: a campus shows its canyons, em
 
 ### 7.16 `scan.py`: map-sized windows of a large site
 
-Reads a site folder. Writes `label.npy`, `free.npy`, `ground_small.npy`, `scan.json`, `scan_overview.png` under `<data_dir>/scan/<site>/`, and one ordinary site crop per picked window under `<data_dir>/candidates/<site>_<nn>/`. Run as `uv run python -m terrainpath.scan SITE --override configs/kart_tenth.yaml`.
+Reads a site folder. Writes `label.npy`, `free.npy`, `ground_small.npy`, `scan.json`, `scan_overview.png` under `<data_dir>/scan/<site>/`, and one ordinary site crop per picked window under `<data_dir>/candidates/<site>_r<row>_c<col>/` (the window's top-left cell; candidates from before 11-18 are named `<site>_<nn>`). Run as `uv run python -m terrainpath.scan SITE [SITE ...] --override configs/kart_tenth.yaml`; `--all` takes every site already scanned and `--gallery` rewrites the gallery afterwards.
+
+Two kinds of window are picked (11-18): obstacle maps, with things to drive round but no block or barrier that takes over the map, and open maps, almost all traversable with hills.
 
 | Function | Main idea |
 | --- | --- |
 | `tile_margin` | Cells a tile needs round it so its own cells match one pass over the site: twice the ground window, the step rule's reach and the robot's half width |
 | `classify_site` | The kart's rules on the whole scan area, tile by tile, `scan.workers` tiles at once. Each worker holds only the heights |
 | `block_counts`, `window_sums` | Counts per `stride` block, summed over every window, so window shares cost almost nothing |
-| `straight_blocked_share` | For one window: the share of free ground in its largest region, and the share of random far-apart start and goal pairs in that region whose straight line leaves free ground |
-| `measure_windows` | Free, unknown and obstacle share and relief for every window; the two measures above for windows inside the free-share range |
-| `pick_windows` | Passing windows by blocked share, most first, none overlapping one already picked |
-| `save_overview` | The whole area's labels over shaded relief with the picks numbered |
+| `hill_m` | Height range of a window's coarse ground once the least-squares plane is taken off |
+| `window_kind` | `open` (obstacle share at most `scan.open_obstacle_max` and hill at least `scan.open_min_hill_m`), `obstacles` (free share in range) or none, from the cheap measures alone |
+| `largest_region`, `largest_patch_share` | The largest 8-connected free region and its share of the free cells; the largest 8-connected obstacle patch as a share of the window |
+| `route_detours` | For random far-apart pairs in the region, from `scan.n_sources` starts with one `skimage` route search each: the shortest 8-neighbour route over the 8-neighbour straight distance, so a clear straight route is exactly 1 |
+| `window_measures`, `window_passes` | The above for one window (detour median, 90th percentile and bending share), and its kind's limits: connected share for both; patch share and 90th percentile detour for obstacle maps |
+| `measure_windows` | Cheap shares, relief and hill for every window; the region and route measures for windows that have a kind, `scan.workers` at once. Measures saved in `scan.json` are reused when its `measure_hash` (labels plus `MEASURE_PREFIXES`) matches, so changing a limit or a count takes seconds |
+| `pick_windows` | Obstacle maps by the share of routes longer than `scan.bend_detour`, most first, up to `scan.top_k`; then open maps by hill, up to `scan.open_top_k`; none overlapping a window picked before it |
+| `candidate_name` | `<site>_r<row>_c<col>`, so a window keeps its name when the limits change |
+| `save_overview` | The whole area's labels over shaded relief with the picks numbered, obstacle maps in cyan and open maps in pink |
 | `run_scan` | All of the above; then each pick is built by the ordinary runner as a crop, with its 3D page |
 
 ### 7.17 Many places at once: `scripts/build_places.py` and `gallery.py`
@@ -501,12 +514,14 @@ The function is `cost(x, y) = clamp(base + Σ weight · f(input) · g(input) · 
 | `TerrainInputs` | Slope, height and clearance on the map's cells (`on_cells`), or at any points by bilinear interpolation between cell centres (`at`) |
 | `cost_at`, `cost_raster`, `term_values` | The cost at any points; at every cell centre as float32 (`cost_vlm.npy`, loadable by `FileSemantics`); each term's share |
 | `ingest` | Saves the reply as received (`reply.txt`), then the cost picture (`cost.png`, one pixel per 0.05 m cell), the result page (`vlm_result.html`), the raster for the planner (`cost_vlm.npy`) and the 3D page with the cost as a layer. No file of the function is written: the function exists only in the reply. The reply is saved before it is checked, so a bad reply is kept |
-| `save_cost_png`, `write_result_page` | The cost picture, and one self-contained page with the images embedded: the cost with metre axes and over the relief, the number of functions used and the tally by function, the mean cost on free ground and on obstacles, the model's notes, the terms in words, and the run's model and tokens |
+| `save_cost_png`, `write_result_page` | The cost picture, and `vlm_result.html`: one self-contained page with the images embedded. At the top, the run's model and tokens, the number of functions used and the mean cost on free ground and on obstacles; then how the terms stack up (`vlm_terms`, next row); then the cost picture with metre axes and over the relief, the inputs and the model's notes |
+| `vlm_terms.write_terms_page` | The interactive part of `vlm_result.html`: how the terms stack up. The cost from the terms ticked (or terms 1 to k on a slider, in the model's order), every term's value at the point under the pointer as signed bars with the sum and the clamped cost, and one row per term with its own map (red raises the cost, blue lowers it, scaled to the term's largest value) and its mean on free, flat (under 5°) and steep (8° and over) ground. Self-contained: the terms are embedded as 0.1 m block means (0.2 m past 24 terms) and summed in the browser. The markup and script are `vlm_terms_template.html` and `.js` |
+| `vlm_gallery.write_gallery` | `<out>/index.html`: every result grouped by place, with its cost picture (linked, not embedded), why the window was chosen (`selection.txt`), the functions used, the mean costs and the correlation with the obstacle map; each links to its `vlm_result.html`. No network |
 | `compare_stats`, `save_comparison` | Work from `cost_vlm.npy`, so they read folders from the grid prompt (`data/vlm/`) and the function prompt alike |
 
 The cost picture has one pixel per map cell. Slope, height and clearance exist only at the cells, so a finer picture would only interpolate, and a coarser one would blur banks 0.2 m wide.
 
-`scripts/run_vlm.py` makes the call. It writes the inputs with bare image names (`height.png`, `obstacle.png`), sends the prompt and both images to an OpenAI vision model in one Chat Completions request (default `gpt-5.5-2026-04-23` at the model's own reasoning effort), saves the run's model, tokens and time in `api_call.txt`, and ingests the reply. The key comes from `OPENAI_API_KEY` or `.env` and is never printed. Nothing in the request names the place.
+`scripts/run_vlm.py` makes the call. It writes the inputs with bare image names (`height.png`, `obstacle.png`), sends the prompt and both images to an OpenAI vision model in one Chat Completions request (default `gpt-5.5-2026-04-23` at the model's own reasoning effort), saves the run's model, tokens and time in `api_call.txt`, and ingests the reply. The key comes from `OPENAI_API_KEY` or `.env` and is never printed. Nothing in the request names the place. The context is kept under `--max-context-tokens` (default 250000): the input is estimated high (`estimate_input_tokens`), the run stops if the input alone is over the limit, and `--max-output-tokens` (default 32000, reasoning tokens included) is lowered so input plus output fits.
 
 The first trials (grid answers, `data/vlm/`) used fresh Claude Opus agents instead, with the images copied to a neutral scratch folder; those agents could see this project's CLAUDE.md.
 

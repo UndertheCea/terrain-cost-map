@@ -25,5 +25,5 @@ If progress.md disagrees with the code or the data on disk, fix progress.md. Bum
 
 - Run everything with `uv run ...` from this folder (add `$HOME/.local/bin` to PATH if `uv` is not found).
 - `sites/` and `data/` are git-ignored. `sites/` holds downloaded inputs; do not edit them.
-- Only `scripts/fetch_3dep.py`, `scripts/build_places.py` and `scripts/run_vlm.py` (the VLM call, with the OpenAI key in the git-ignored `.env`) use the network. The pipeline itself never does. Never print or write the key.
+- Only `scripts/fetch_3dep.py`, `scripts/build_places.py` `scripts/run_vlm.py` and `scripts/run_vlm_batch.py`, which runs it per window (the VLM call, with the OpenAI key in the git-ignored `.env`) use the network. The pipeline itself never does. Never print or write the key.
 - Tests: `uv run pytest`.

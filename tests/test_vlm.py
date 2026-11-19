@@ -350,3 +350,68 @@ def test_api_request_holds_the_prompt_and_both_images(tmp_path, monkeypatch):
                            {"type": "message", "content": [{"type": "output_text", "text": '{"base": 0'},
                                                            {"type": "output_text", "text": "}"}]}]}
     assert R.reply_text(finished) == '{"base": 0}' 
+
+
+def test_terms_page_holds_every_term_and_they_add_up(tmp_path):
+    import base64
+
+    cand = tmp_path / "cand"
+    _candidate(cand)
+    out = tmp_path / "out"
+    V.make_inputs(cand, out)
+    reply = _reply({"base": 0.05, "terms": [
+        {"weight": 0.05, "fn": "relu", "of": "slope", "at": 5, "why": "steep </script><b>x</b>"},
+        {"weight": -0.02, "fn": "gaussian", "of": "xy", "x0": 1, "y0": 1, "sigma": 0.3,
+         "times": [{"fn": "step", "of": "height", "to": 0.3}]}], "notes": "n"})
+    res = V.ingest(cand, out, reply, config_from_dict({"grid": {"cell_size_m": CELL}}), "t")
+    assert not (out / "vlm_terms.html").exists()
+    page = (out / "vlm_result.html").read_text(encoding="utf-8")
+    assert "__DATA__" not in page and "__SCRIPT__" not in page and "__TITLE__" not in page
+    assert page.count("</script>") == 2                                # the model's text cannot close a script
+    data = json.loads(page.split('<script type="application/json" id="data">')[1].split("</script>")[0])
+    assert data["w"] == 64 and data["h"] == 64 and data["count"]["functions"] == 3
+    assert [t["label"] for t in data["terms"]] == ["1. relu(slope)", "2. gaussian(xy) x step(height)"]
+    assert data["terms"][0]["why"] == "steep </script><b>x</b>" and data["terms"][1]["stats"]["max"] <= 0
+    total = np.full((64, 64), data["base"])
+    for t in data["terms"]:
+        q = np.frombuffer(base64.b64decode(t["q"]), np.uint8).reshape(64, 64)
+        total = total + t["lo"] + q * (t["hi"] - t["lo"]) / 255
+    assert np.abs(np.clip(total, 0, 1) - np.load(out / "cost_vlm.npy")).max() < 0.01
+
+
+def test_batch_choice_and_gallery(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("run_vlm_batch", Path(__file__).resolve().parents[1] / "scripts" / "run_vlm_batch.py")
+    B = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(B)
+    picks = [{"candidate": f"P_r{i}", "kind": "obstacles", "detour_median": 1.2 - i / 100, "relief_m": i,
+              "obstacle_share": 0.1} for i in range(5)] + [{"candidate": "P_open", "kind": "open", "obstacle_share": 0.01}]
+    (tmp_path / "scan.json").write_text(json.dumps({"picked": picks}), encoding="utf-8")
+    assert [c for c, _ in B.choose(tmp_path / "scan.json")] == ["P_r0", "P_r1", "P_r4", "P_open"]
+
+    from terrainpath.vlm_gallery import write_gallery
+
+    data = tmp_path / "data"
+    cand = data / "candidates" / "Place_r0001_c0002" / "Place"
+    _candidate(cand)
+    out = tmp_path / "vlm"
+    V.make_inputs(cand, out / "Place_r0001_c0002")
+    V.ingest(cand, out / "Place_r0001_c0002", _reply(SLOPE_SPEC), config_from_dict({"grid": {"cell_size_m": CELL}}), "t")
+    (out / "Place_r0003_c0004").mkdir()
+    (out / "Place_r0003_c0004" / "prompt.md").write_text("p", encoding="utf-8")
+    (out / "selection.txt").write_text("Place_r0001_c0002\tcluttered, detour 1.10\nPlace_r0003_c0004\topen\n", encoding="utf-8")
+    page = write_gallery(out, data).read_text(encoding="utf-8")
+    assert "<h2>Place</h2>" in page and "Place_r0001_c0002/cost.png" in page and "cluttered, detour 1.10" in page
+    assert "1 windows with a result" in page and "no result yet" in page
+
+
+def test_compare_stats_on_a_window_without_obstacles(tmp_path):
+    cand = tmp_path / "cand"
+    _write_candidate(cand, np.zeros((64, 64)))
+    out = tmp_path / "out"
+    V.make_inputs(cand, out)
+    V.ingest(cand, out, _reply(SLOPE_SPEC), config_from_dict({"grid": {"cell_size_m": CELL}}), "t")
+    st = V.compare_stats(cand, out)
+    assert math.isnan(st["correlation_with_obstacle_share"]) and st["obstacle_share"] == 0

@@ -17,8 +17,10 @@ a model: ``make_inputs`` writes the images and the prompt, someone gives them to
 Files under the output folder: ``height.png`` and ``obstacle.png`` (what the model sees),
 ``prompt.md`` (exactly what it is told), ``reply.txt`` (its answer as received), ``cost.png`` (the
 cost picture: the function evaluated at every 0.05 m cell, one pixel per cell), ``vlm_result.html``
-(a self-contained page with the inputs, the cost picture, the number of functions used and the
-model's notes), ``cost_vlm.npy`` (the same values as float32 0 to 1, loadable by ``FileSemantics``
+(one self-contained page: the number of functions used, how the terms stack up with each
+term's own map, a slider that adds them one by one and every term's value at the pointer
+(``vlm_terms.py``), the cost picture, the inputs and the model's notes),
+``cost_vlm.npy`` (the same values as float32 0 to 1, loadable by ``FileSemantics``
 for the planner) and ``view3d_vlm.html`` (the 3D page with the cost as a layer). The function itself
 is not written out as a file; it is in ``reply.txt`` as the model gave it.
 
@@ -631,34 +633,16 @@ def _data_uri(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
-RESULT_CSS = """
-:root { --bg: #ffffff; --fg: #1d1d1f; --muted: #5b5b66; --line: #d9d9e0; --chip: #f1f1f5; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #16161a; --fg: #ececf1; --muted: #a0a0ad; --line: #34343c; --chip: #24242b; }
-}
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
-main { max-width: 1400px; margin: 0 auto; padding: 24px 16px 48px; }
-h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8px; }
-.sub { color: var(--muted); margin: 0 0 16px; }
-.stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
-.stat { background: var(--chip); border-radius: 10px; padding: 10px 14px; min-width: 150px; }
-.stat b { display: block; font-size: 24px; } .stat span { color: var(--muted); font-size: 13px; }
-.row { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
-figure { margin: 0; } figcaption { color: var(--muted); font-size: 13px; margin-top: 4px; }
-img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.tally span { display: inline-block; background: var(--chip); border-radius: 999px; padding: 2px 10px; margin: 2px; font-size: 13px; }
-ol { padding-left: 22px; } li { margin: 3px 0; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
-a { color: inherit; }
-"""
-
-
 def write_result_page(cand: Path, out_dir: Path, spec: dict, cost: np.ndarray, cell: float, title: str,
-                      run_info: dict | None = None) -> Path:
-    """``vlm_result.html``: one self-contained page (images embedded) with the inputs, the cost
-    picture, the number of functions the answer used, the model's notes and its terms in words."""
+                      terrain, obstacle: np.ndarray, ground: np.ndarray, run_info: dict | None = None) -> Path:
+    """``vlm_result.html``: one self-contained page (images embedded). The run, the number of
+    functions used and the mean costs; then how the terms stack up (``vlm_terms``: the cost from
+    the ticked terms, every term's value at the pointer, one row per term); then the cost picture,
+    the inputs and the model's notes."""
     from html import escape
 
-    obstacle = np.load(cand / "obstacle.npy")
+    from terrainpath.vlm_terms import write_terms_page
+
     count = count_functions(spec)
     on = float(cost[obstacle].mean()) if obstacle.any() else float("nan")
     off = float(cost[~obstacle].mean())
@@ -667,39 +651,22 @@ def write_result_page(cand: Path, out_dir: Path, spec: dict, cost: np.ndarray, c
              (str(count["terms"]), "terms"),
              (f"{off:.2f}", "mean cost on free ground"),
              (f"{on:.2f}", "mean cost on obstacle cells")]
-    tally = "".join(f"<span>{escape(k)} &times; {v}</span>" for k, v in count["by_name"].items())
     run = ""
     if run_info:
         run = "<p class='sub'>" + escape(" · ".join(f"{k}: {v}" for k, v in run_info.items())) + "</p>"
-    terms = "".join(f"<li>{escape(describe_term(t))}</li>" for t in spec["terms"])
+    summary = (run + "<div class='stats'>"
+               + "".join(f"<div class='stat'><b>{escape(v)}</b><span>{escape(k)}</span></div>" for v, k in stats)
+               + "</div>")
     inputs = "".join(
         f"<figure><img alt='{cap}' src='{_data_uri((out_dir / name).read_bytes())}'><figcaption>{cap}</figcaption></figure>"
         for name, cap in (("height.png", "Input: height"), ("obstacle.png", "Input: obstacles")))
-    page = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)}</title><style>{RESULT_CSS}</style></head>
-<body><main>
-<h1>{escape(title)}</h1>
-<p class="sub">The model saw only the two input images and wrote the cost as a function of position. The cost picture is that function evaluated at every {cell:g} m cell ({cols} x {rows} pixels).</p>
-{run}
-<div class="stats">{"".join(f"<div class='stat'><b>{escape(v)}</b><span>{escape(k)}</span></div>" for v, k in stats)}</div>
-<p class="tally">{tally}</p>
-<h2>Cost</h2>
-<figure><img alt="Cost picture" src="{_data_uri(_cost_panels_png(cand, cost, cell))}"></figure>
-<h2>Model's notes</h2>
-<p>{escape(spec["notes"]) or "(none)"}</p>
-<h2>Inputs</h2>
-<div class="row">{inputs}</div>
-<h2>The terms, in words</h2>
-<p class="sub">cost = clamp({spec["base"]:g} + the terms below, 0, 1)</p>
-<ol>{terms}</ol>
-<p class="sub"><a href="view3d_vlm.html">3D view</a> · <a href="cost.png">cost.png</a> · <a href="prompt.md">prompt</a> · <a href="reply.txt">reply as received</a></p>
-</main></body></html>
-"""
-    path = out_dir / "vlm_result.html"
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(page)
-    return path
+    figures = (f"<section class='card' style='margin-top:16px'><h2>The cost picture</h2>"
+               f"<p class='sub'>The function evaluated at every {cell:g} m cell ({cols} x {rows} pixels, as in cost.png).</p>"
+               f"<figure><img alt='Cost picture' src='{_data_uri(_cost_panels_png(cand, cost, cell))}'></figure></section>"
+               f"<section class='card' style='margin-top:16px'><h2>Inputs: what the model saw</h2>"
+               f"<div class='figrow'>{inputs}</div></section>")
+    return write_terms_page(out_dir, spec, terrain, obstacle, ground, title, summary=summary, figures=figures,
+                            name="vlm_result.html")
 
 
 def cost_layer(cost: np.ndarray) -> dict:
@@ -731,11 +698,11 @@ def ingest(candidate_folder, out_dir, reply_text: str, cfg, title: str, run_info
     np.save(out_dir / "cost_vlm.npy", cost)
     pic = save_cost_png(cost, out_dir / "cost.png")
     count = count_functions(spec)
-    page = write_result_page(cand, out_dir, spec, cost, cell, title, run_info)
+    obstacle = T.obstacle_map(tm.label)
+    page = write_result_page(cand, out_dir, spec, cost, cell, title, terrain, obstacle, tm.ground, run_info)
     view = write_view3d(tm, cell, cfg.terrain, out_dir / "view3d_vlm.html", title,
                         [f"Mean cost {cost.mean():.2f}; {count['functions']} functions in {count['terms']} terms"],
                         extra_layers=[cost_layer(cost)], first="vlm")
-    obstacle = T.obstacle_map(tm.label)
     return {"spec": spec, "notes": spec["notes"], **count, "files": [pic.name, page.name, view.name],
             "mean_on_obstacles": float(cost[obstacle].mean()) if obstacle.any() else float("nan"),
             "mean_off_obstacles": float(cost[~obstacle].mean())}
@@ -786,8 +753,10 @@ def compare_stats(candidate_folder, out_dir, n: int = GRID) -> dict:
     grid = square_means(cost, n)
     share = obstacle_share_grid(obstacle, n)
     corr = float(np.corrcoef(grid.ravel(), share.ravel())[0, 1]) if grid.std() > 0 and share.std() > 0 else float("nan")
-    fit = np.polyfit(share.ravel(), grid.ravel(), 1)
-    resid = grid - np.polyval(fit, share)
+    if share.std() > 0:
+        resid = grid - np.polyval(np.polyfit(share.ravel(), grid.ravel(), 1), share)
+    else:                                                   # no obstacles, or all obstacle: nothing to fit
+        resid = grid - grid.mean()
     sq = obstacle.shape[1] * _cell_size(cand, obstacle.shape) / n
     above = [f"({(j + 0.5) * sq:g}, {(i + 0.5) * sq:g})" for i, j in zip(*np.nonzero((resid > 0.2) & (share < 0.1)))]
     return {"form": form, "terms": terms, "functions": functions, "correlation_with_obstacle_share": corr,
@@ -874,8 +843,13 @@ def main(argv=None) -> int:
         return 0
     if args.reply is None:
         p.error("ingest needs the reply file")
+    run_info = None
+    saved = Path(args.out_dir) / "api_call.txt"                 # details of the API call, if one was made
+    if saved.exists():
+        pairs = [line.split(": ", 1) for line in saved.read_text(encoding="utf-8").splitlines() if ": " in line]
+        run_info = {k: v for k, v in pairs if k != "response id"}
     res = ingest(args.candidate, args.out_dir, Path(args.reply).read_text(encoding="utf-8"), cfg,
-                 f"{Path(args.candidate).parent.name}: model's cost function")
+                 f"{Path(args.candidate).parent.name}: model's cost function", run_info)
     print(f"{res['functions']} functions in {res['terms']} terms "
           f"({', '.join(f'{k} x{v}' for k, v in res['by_name'].items())}); "
           f"mean cost on obstacle cells {res['mean_on_obstacles']:.2f}, elsewhere {res['mean_off_obstacles']:.2f}; "
