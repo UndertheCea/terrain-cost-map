@@ -65,6 +65,49 @@ class KartCfg:
 
 
 @dataclass(frozen=True)
+class TerrainCfg:
+    """Limits and windows of the classified height map (terrainpath/terrain.py).
+
+    Defaults are the lab navigation stack's: erl_ground_nav ``config/jackal.yaml`` (robot width,
+    ``sensor.max_step``, ``sensor.max_slope``) and erl_gpu_maps (``ground_window``, ``STEP_CELLS``,
+    ``max_distance``).
+    """
+
+    robot_width_m: float = 0.43
+    max_step_m: float = 0.06
+    max_slope_rad: float = 0.35
+    ground_window_m: float = 0.333
+    step_cells: int = 2
+    field_cap_m: float = 2.5
+    block_rows: int = 256
+
+
+@dataclass(frozen=True)
+class ScanCfg:
+    """The search for map-sized windows of a large site (terrainpath/scan.py)."""
+
+    window_cells: int = 640
+    stride_cells: int = 160
+    tile_cells: int = 1280
+    workers: int = 3
+    free_share_min: float = 0.7
+    free_share_max: float = 1.0
+    min_connected_share: float = 0.9
+    max_unknown_share: float = 0.0
+    max_patch_share: float = 0.15
+    max_detour_p90: float = 1.6
+    bend_detour: float = 1.1
+    n_pairs: int = 320
+    n_sources: int = 16
+    min_separation_frac: float = 0.4
+    top_k: int = 6
+    open_obstacle_max: float = 0.02
+    open_min_hill_m: float = 1.5
+    open_top_k: int = 2
+    preview_stride: int = 8
+
+
+@dataclass(frozen=True)
 class GeometryCfg:
     slope_power: float = 2
 
@@ -180,6 +223,8 @@ class Config:
     validity: ValidityCfg = field(default_factory=ValidityCfg)
     align: AlignCfg = field(default_factory=AlignCfg)
     kart: KartCfg = field(default_factory=KartCfg)
+    terrain: TerrainCfg = field(default_factory=TerrainCfg)
+    scan: ScanCfg = field(default_factory=ScanCfg)
     geometry: GeometryCfg = field(default_factory=GeometryCfg)
     semantics: SemanticsCfg = field(default_factory=SemanticsCfg)
     belief: BeliefCfg = field(default_factory=BeliefCfg)
@@ -412,6 +457,32 @@ def _from_dict(d: dict) -> Config:
     _require(0 < kart.max_slope_deg < 90, "kart.max_slope_deg", "must be in (0, 90)")
     _require(kart.inflate_radius_m >= 0, "kart.inflate_radius_m", "must be >= 0")
 
+    terrain = _build_flat(TerrainCfg, "terrain", d["terrain"], ints=("step_cells", "block_rows"))
+    for f in ("robot_width_m", "max_step_m", "field_cap_m"):
+        _require(getattr(terrain, f) > 0, f"terrain.{f}", "must be > 0")
+    _require(0 < terrain.max_slope_rad < np.pi / 2, "terrain.max_slope_rad", "must be in (0, pi/2)")
+    _require(terrain.ground_window_m >= 0, "terrain.ground_window_m", "must be >= 0")
+    _require(terrain.step_cells >= 1, "terrain.step_cells", "must be >= 1")
+    _require(terrain.block_rows >= 1, "terrain.block_rows", "must be >= 1")
+
+    scan = _build_flat(ScanCfg, "scan", d["scan"], ints=("window_cells", "stride_cells", "tile_cells", "workers",
+                                                         "n_pairs", "n_sources", "top_k", "open_top_k",
+                                                         "preview_stride"))
+    for f in ("window_cells", "stride_cells", "tile_cells", "workers", "n_pairs", "n_sources", "top_k",
+              "preview_stride"):
+        _require(getattr(scan, f) >= 1, f"scan.{f}", "must be >= 1")
+    _require(scan.open_top_k >= 0, "scan.open_top_k", "must be >= 0")
+    _require(scan.n_sources <= scan.n_pairs, "scan.n_sources", "must be <= scan.n_pairs")
+    _require(scan.window_cells % scan.stride_cells == 0, "scan.stride_cells", "must divide scan.window_cells")
+    _require(0 <= scan.free_share_min <= scan.free_share_max <= 1, "scan.free_share_min",
+             "need 0 <= free_share_min <= free_share_max <= 1")
+    for f in ("min_connected_share", "max_unknown_share", "max_patch_share", "open_obstacle_max"):
+        _require(0 <= getattr(scan, f) <= 1, f"scan.{f}", "must be in [0, 1]")
+    for f in ("max_detour_p90", "bend_detour"):
+        _require(getattr(scan, f) >= 1, f"scan.{f}", "must be >= 1")
+    _require(scan.open_min_hill_m >= 0, "scan.open_min_hill_m", "must be >= 0")
+    _require(0 < scan.min_separation_frac < 1, "scan.min_separation_frac", "must be in (0, 1)")
+
     geometry = _build_flat(GeometryCfg, "geometry", d["geometry"])
     _require(geometry.slope_power > 0, "geometry.slope_power", "must be > 0")
 
@@ -451,7 +522,7 @@ def _from_dict(d: dict) -> Config:
              "viz.cost_preview_preset", "must be a fusion preset name or 'shortest'")
     _require(expert.query_preset == RESERVED_PRESET or expert.query_preset in fusion.preset_names(),
              "expert.query_preset", "must be a fusion preset name or 'shortest'")
-    return Config(seed, paths, site, scale, grid, validity, align, kart, geometry, semantics,
+    return Config(seed, paths, site, scale, grid, validity, align, kart, terrain, scan, geometry, semantics,
                   belief, fusion, tiles, expert, dataset, viz)
 
 

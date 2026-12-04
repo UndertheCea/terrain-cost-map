@@ -1,0 +1,16 @@
+# The kart map's own resolution, for any site: 0.05 m cells (the kart's rules assume them,
+# configs/default.yaml terrain.*) and terrain shrunk to 1/40, so a 640-cell map is 32 m of
+# kart-sized ground made from 1280 m of real ground. Outputs go under data/kart/.
+# Used by terrainpath.scan on a whole site; kart_joshimath.yaml adds the dev crop.
+paths:
+  data_dir: data/kart
+scale:
+  xy: 0.025
+  z: 0.025
+grid:
+  cell_size_m: 0.05
+terrain:
+  block_rows: 64
+tiles:
+  size_cells: 512
+  stride_cells: 128

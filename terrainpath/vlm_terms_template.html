@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root { color-scheme: light; --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --raise: #e34948; --lower: #2a78d6; --off: #c3c2b7; --ring: rgba(11,11,11,0.10); }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { color-scheme: dark; --page: #0d0d0d;
+  --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781; --grid: #2c2c2a; --axis: #383835;
+  --raise: #e66767; --lower: #3987e5; --off: #4a4a46; --ring: rgba(255,255,255,0.10); } }
+:root[data-theme="dark"] { color-scheme: dark; --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7;
+  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --raise: #e66767; --lower: #3987e5; --off: #4a4a46; --ring: rgba(255,255,255,0.10); }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1320px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 21px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 0 0 8px; }
+.sub { color: var(--ink2); margin: 0 0 12px; } .muted { color: var(--muted); font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 14px 0; }
+.controls input[type=range] { width: 220px; } button { font: inherit; padding: 3px 12px; border-radius: 6px;
+  border: 1px solid var(--axis); background: var(--surface); color: var(--ink); cursor: pointer; }
+.top { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.mapwrap { position: relative; } .mapwrap canvas { width: 100%; aspect-ratio: 1; display: block; border-radius: 6px; cursor: crosshair; }
+#ring { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -9px; border: 2px solid #fff;
+  border-radius: 50%; box-shadow: 0 0 0 2px #0b0b0b; pointer-events: none; }
+.legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--ink2); flex-wrap: wrap; }
+.ramp { width: 160px; height: 10px; border-radius: 3px; } .swatch { width: 12px; height: 12px; border-radius: 2px; background: #1a1a1a; display: inline-block; box-shadow: 0 0 0 1px var(--axis); }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 46px; align-items: center; gap: 2px 8px; margin: 3px 0; }
+.row .name { font-size: 13px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .val { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.track { grid-column: 1 / -1; position: relative; height: 12px; }
+.track .zero { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--axis); }
+.bar { position: absolute; top: 0; height: 12px; }
+.bar.up { background: var(--raise); border-radius: 0 4px 4px 0; } .bar.down { background: var(--lower); border-radius: 4px 0 0 4px; }
+.bar.offbar { background: var(--off); }
+.total { border-top: 1px solid var(--grid); margin-top: 8px; padding-top: 6px; display: flex; justify-content: space-between; }
+.total b { font-size: 20px; }
+.terms { display: grid; gap: 10px; margin-top: 10px; }
+.term { display: grid; grid-template-columns: 26px 132px minmax(0, 1fr) 230px; gap: 12px; align-items: start; }
+.term canvas { width: 132px; aspect-ratio: 1; border-radius: 4px; display: block; cursor: crosshair; }
+.term .formula { font: 12.5px/1.4 ui-monospace, Consolas, monospace; color: var(--ink2); overflow-wrap: anywhere; }
+.term .why { margin: 4px 0; } .term .nums { font-size: 13px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.term .nums b { color: var(--ink); } .term .scale { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.term button { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
+@media (max-width: 860px) { .top { grid-template-columns: 1fr; } .term { grid-template-columns: 26px 110px minmax(0, 1fr); }
+  .term canvas { width: 110px; } .term .meanbox { grid-column: 2 / -1; } }
+a { color: inherit; }
+.stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.stat { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 10px 14px; min-width: 150px; }
+.stat b { display: block; font-size: 24px; } .stat span { color: var(--ink2); font-size: 13px; }
+.figrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+figure { margin: 0; } figcaption { color: var(--muted); font-size: 13px; margin-top: 4px; }
+figure img { width: 100%; height: auto; border-radius: 6px; background: #fff; }
+</style></head>
+<body><main>
+<h1>__TITLE__</h1>
+<p class="sub" id="lead"></p>
+__SUMMARY__
+<h2 style="margin-top:20px">How the terms stack up</h2>
+<div class="controls">
+  <label>Stack terms 1 to <output id="uptoOut"></output> <input type="range" id="upto" min="0" step="1"></label>
+  <button id="all">All</button><button id="none">None</button>
+  <label><input type="checkbox" id="shadeBox" checked> relief shading</label>
+  <label><input type="checkbox" id="obsBox" checked> obstacle cells dark</label>
+</div>
+<div class="top">
+  <section class="card"><h2>The cost from the ticked terms</h2>
+    <div class="mapwrap"><canvas id="main"></canvas><div id="ring"></div></div>
+    <div class="legend"><span>0 safe</span><canvas class="ramp" id="costRamp" width="256" height="1"></canvas><span>1 dangerous</span>
+      <span class="swatch"></span><span>obstacle cell</span></div>
+    <p class="muted" id="mainCap"></p></section>
+  <section class="card"><h2>At the pointer</h2>
+    <p class="muted" id="where"></p><div id="rows"></div>
+    <div class="total"><span>sum <span id="sumRaw" class="muted"></span></span><span>cost <b id="cost"></b></span></div>
+    <p class="muted">Each bar is one term's value here: red raises the cost, blue lowers it, gray terms are not ticked. The cost is the base plus the ticked terms, clamped to 0 to 1. Move over any map.</p></section>
+</div>
+<section class="card" style="margin-top:16px"><h2>The terms</h2>
+  <p class="sub">Each small map is one term on its own: red where it raises the cost, blue where it lowers it, gray at zero, scaled to that term's largest value (printed under it). The bar is the term's mean over free ground, on one scale for all terms.</p>
+  <div class="legend"><span>lowers cost</span><canvas class="ramp" id="divRamp" width="256" height="1"></canvas><span>raises cost</span></div>
+  <div class="terms" id="terms"></div></section>
+__FIGURES__
+<section class="card" style="margin-top:16px"><h2>Model's notes</h2><p id="notes"></p>
+  <p class="muted"><a href="view3d_vlm.html">3D view</a> · <a href="reply.txt">reply as received</a></p></section>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>__SCRIPT__</script>
+</body></html>

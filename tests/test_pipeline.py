@@ -14,7 +14,7 @@ from PIL import Image
 from conftest import _world_xml, ground_texture
 from conftest import test_config as make_cfg
 from terrainpath.belief import append_scores, patch_grid_shape
-from terrainpath.run_pipeline import ROUND_STAGES, STAGES, list_sites, main, run
+from terrainpath.run_pipeline import OPT_STAGES, ROUND_STAGES, STAGES, list_sites, main, run
 
 SITE = "flat"
 PATCH = 8
@@ -314,3 +314,22 @@ def test_run_rejects_bad_arguments(world):
     with pytest.raises(ValueError, match="round"):
         run(SITE, cfg, -1)
     assert set(ROUND_STAGES) < set(STAGES)
+
+
+def test_terrain_and_view3d_run_only_when_named(world):
+    sites, data = world / "sites", world / "data_opt"
+    cfg = _cfg(sites, data)
+    lines = []
+    res = run(SITE, cfg, 0, stages=["view3d"], log=lines.append)
+    assert set(res) == {"align", "terrain", "view3d"}            # no geometry, no queries, no round
+    assert any("running although not requested: needed by view3d" in ln for ln in lines)
+    folder = data / SITE
+    for name in ("ground.npy", "label.npy", "obstacle.npy", "field.npy", "terrain.meta.json",
+                 "view3d.html", "terrain_3d.png"):
+        assert (folder / name).is_file(), name
+    assert not (folder / "blocked.npy").exists() and not (folder / "queries.jsonl").exists()
+    # the flat site: everything traversable, and its 0.2 m cells get the cell-size note
+    assert res["terrain"]["summary"]["label_share"]["traversable"] == 1.0
+    assert any(ln.startswith("[terrain] note:") for ln in lines)
+    assert run(SITE, cfg, 0, stages=["terrain"], log=lines.append)["terrain"]["status"] == "skipped"
+    assert not set(OPT_STAGES) & set(STAGES)                     # the default run leaves them out

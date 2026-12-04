@@ -3,6 +3,11 @@
 Stages, in order. Once per site: ``align``, ``geometry``, ``queries``. Per round: ``semantics``,
 ``expert``, ``compare``, ``previews``, ``dataset``.
 
+Two more stages run only when named in ``--stages``, right after ``align``: ``terrain`` (the
+classified height map by the kart's rules, terrainpath/terrain.py) and ``view3d`` (a 3D page and a
+PNG of it, terrainpath/view3d.py; it runs ``terrain`` first when its files are missing). The other
+stages do not read their files yet.
+
 Rules
 -----
 * The once-per-site stages are always run in order (each one's own skip logic decides whether
@@ -33,6 +38,8 @@ import numpy as np
 SITE_STAGES = ("align", "geometry", "queries")
 ROUND_STAGES = ("semantics", "expert", "compare", "previews", "dataset")
 STAGES = SITE_STAGES + ROUND_STAGES
+OPT_STAGES = ("terrain", "view3d")      # only when named; run right after align
+ALL_STAGES = STAGES + OPT_STAGES
 
 PREVIEW_META = "previews.meta.json"
 COMPARE_NAME = "compare.json"
@@ -86,13 +93,13 @@ def _num(x, nd=3):
 
 
 def list_sites(cfg) -> list[str]:
-    """Sub-folders of ``paths.sites_dir`` holding a ``*.world`` or a ``model.sdf``."""
+    """Sub-folders of ``paths.sites_dir`` holding a ``*.world``, a ``model.sdf`` or a ``dem.json``."""
     root = Path(cfg.paths.sites_dir)
     if not root.is_dir():
         return []
     names = []
     for d in sorted(root.iterdir()):
-        if d.is_dir() and (any(d.glob("*.world")) or (d / "model.sdf").is_file()):
+        if d.is_dir() and (any(d.glob("*.world")) or (d / "model.sdf").is_file() or (d / "dem.json").is_file()):
             names.append(d.name)
     return names
 
@@ -225,9 +232,9 @@ def run(site_name, cfg, round=0, stages=None, force=False, log=print) -> dict:
     if rnd < 0:
         raise ValueError(f"round must be >= 0, got {rnd}")
     wanted = list(STAGES if stages is None else stages)
-    bad = [s for s in wanted if s not in STAGES]
+    bad = [s for s in wanted if s not in ALL_STAGES]
     if bad:
-        raise ValueError(f"unknown stage(s) {bad}; valid stages: {', '.join(STAGES)}")
+        raise ValueError(f"unknown stage(s) {bad}; valid stages: {', '.join(ALL_STAGES)}")
 
     site_folder = Path(cfg.paths.sites_dir) / site_name
     folder = Path(cfg.paths.data_dir) / site_name
@@ -240,7 +247,8 @@ def run(site_name, cfg, round=0, stages=None, force=False, log=print) -> dict:
     routes_path = rdir / "routes.jsonl"
 
     # ---- which stages run (explicit request plus missing prerequisites)
-    want = set(wanted)
+    opt = [s for s in OPT_STAGES if s in wanted]
+    want = set(wanted) - set(OPT_STAGES)
     round_wanted = want & set(ROUND_STAGES)
     reasons: dict[str, str] = {}
 
@@ -259,6 +267,8 @@ def run(site_name, cfg, round=0, stages=None, force=False, log=print) -> dict:
         need("semantics", "needed by previews: round_%d semantic rasters are missing" % rnd)
     if want & set(ROUND_STAGES):
         site_needed = set(SITE_STAGES)
+    elif not want:
+        site_needed = {"align"}
     else:
         last = max(SITE_STAGES.index(s) for s in want)
         site_needed = set(SITE_STAGES[:last + 1])
@@ -282,6 +292,27 @@ def run(site_name, cfg, round=0, stages=None, force=False, log=print) -> dict:
                      "n_tiles": len(tiles), "cell_size_m": sg.cell_size},
            f"grid {sg.shape[0]} x {sg.shape[1]} cells of {_num(sg.cell_size)} m, {len(tiles)} tiles "
            f"({cfg.tiles.size_cells}/{cfg.tiles.stride_cells})")
+    if opt:
+        from .terrain import OUTPUT_FILES as T_FILES, run_terrain
+        from .view3d import run_view3d
+
+        if "terrain" in opt or not all((folder / n).is_file() for n in T_FILES):
+            if "terrain" not in opt:
+                log("[terrain] running although not requested: needed by view3d")
+            res = run_terrain(folder, cfg, force)
+            s = res["summary"]
+            ls = s["label_share"]
+            report("terrain", {"status": "skipped" if res["skipped"] else "ran", "summary": s},
+                   f"traversable {ls['traversable']:.1%}, step {ls['step']:.1%}, slope {ls['slope']:.1%}, "
+                   f"unknown {ls['unknown']:.1%}; robot's centre fits on {s['share_robot_free']:.1%}, "
+                   f"{s['largest_free_region_share']:.1%} of it connected")
+            if s["step_rule_slope_deg"] < s["max_slope_deg"]:
+                log(f"[terrain] note: at {_num(sg.cell_size)} m cells the step rule marks smooth ground steeper "
+                    f"than {s['step_rule_slope_deg']:.1f} deg, below the {s['max_slope_deg']:.1f} deg slope limit; "
+                    f"the kart's map uses 0.05 m cells")
+        if "view3d" in opt:
+            res = run_view3d(folder, site_name, cfg)
+            report("view3d", {"status": "ran", "files": res["files"]}, ", ".join(res["files"]))
     if "geometry" in site_needed:
         res = run_geometry(folder, cfg, force)
         s = res["summary"]
@@ -359,7 +390,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--override", default=None, help="second YAML merged on top of --config")
     p.add_argument("--round", type=int, default=0, help="round number (default 0)")
     p.add_argument("--stages", default=None,
-                   help="comma-separated subset of: " + ",".join(STAGES) + " (default: all)")
+                   help="comma-separated subset of: " + ",".join(STAGES) + " (default: all of these); "
+                        "also " + ",".join(OPT_STAGES) + ", which run only when named")
     p.add_argument("--force", action="store_true", help="redo stages even when up to date")
     p.add_argument("--verbose", action="store_true", help="print the traceback on errors")
     return p
@@ -371,9 +403,9 @@ def main(argv=None) -> int:
         stages = None
         if args.stages is not None:
             stages = [s.strip() for s in args.stages.split(",") if s.strip()]
-            bad = [s for s in stages if s not in STAGES]
+            bad = [s for s in stages if s not in ALL_STAGES]
             if bad or not stages:
-                raise ValueError(f"unknown stage(s) {bad or args.stages!r}; valid stages: {', '.join(STAGES)}")
+                raise ValueError(f"unknown stage(s) {bad or args.stages!r}; valid stages: {', '.join(ALL_STAGES)}")
         from .config import load_config
 
         cfg = load_config(args.config, args.override)

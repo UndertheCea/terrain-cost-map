@@ -1,0 +1,17 @@
+# Joshimath at the kart map's own resolution, for the classified height map (terrain stage).
+# The kart's rules assume 0.05 m cells (configs/default.yaml, terrain.*). At that cell size the
+# 1280 m dev crop is shrunk to 1/40 so it is a 32 m x 32 m map of 640 x 640 cells, about the size
+# of the kart's own map (30 m x 30 m). Outputs go to data/kart/ so the 1/4-scale run in data/
+# is left alone.
+paths:
+  data_dir: data/kart
+site:
+  crop_m: [8800.0, 9800.0, 10080.0, 11080.0]
+scale:
+  xy: 0.025
+  z: 0.025
+grid:
+  cell_size_m: 0.05
+tiles:
+  size_cells: 512
+  stride_cells: 128

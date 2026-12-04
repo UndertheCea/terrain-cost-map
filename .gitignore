@@ -6,3 +6,9 @@ sites/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# secrets: never commit (real keys live in .env; .env.example is the committed template)
+apikey.txt
+.env
+.env.*
+!.env.example

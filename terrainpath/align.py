@@ -304,6 +304,8 @@ def load_site_grid(folder) -> tuple[SiteGrid, list[dict]]:
 
 def _input_names(site_folder) -> list[str]:
     folder = Path(site_folder)
+    if (folder / "dem.json").is_file():
+        return ["dem.json", "dem.tif"]
     names = [p.name for p in folder.glob("*.world")]
     if (folder / "model.sdf").is_file():
         names.append("model.sdf")
